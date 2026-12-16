@@ -378,6 +378,7 @@ const HomePage: React.FC = () => {
     clearError,
     loadInitialHistory,
     refreshHistory,
+    hasHistoryChanged,
     refreshHistoryForCompletedTask,
     loadMarketReviewHistory,
     refreshMarketReviewHistory,
@@ -684,6 +685,7 @@ const HomePage: React.FC = () => {
   useDashboardLifecycle({
     loadInitialHistory,
     refreshHistory,
+    hasHistoryChanged,
     refreshHistoryForCompletedTask,
     loadMarketReviewHistory,
     refreshMarketReviewHistory,
@@ -851,12 +853,17 @@ const HomePage: React.FC = () => {
     setWatchlistHistoryRetryVersion((version) => version + 1);
   }, [refreshStockBar, refreshWatchlist]);
 
+  const handleRefreshHistory = useCallback(async () => {
+    await Promise.all([refreshStockBar(), refreshHistory(true), refreshMarketReviewHistory(false)]);
+  }, [refreshHistory, refreshMarketReviewHistory, refreshStockBar]);
+
   const [isDeletingStock, setIsDeletingStock] = useState(false);
   const handleDeleteStock = useCallback(async (stockCode: string) => {
     if (isDeletingStock) return;
     setIsDeletingStock(true);
     try {
       await historyApi.deleteByCode(stockCode);
+      handleDashboardDataRefresh();
       await refreshStockBar();
       await refreshHistory(true);
       if (stockCode === 'MARKET') {
@@ -867,7 +874,7 @@ const HomePage: React.FC = () => {
     } finally {
       setIsDeletingStock(false);
     }
-  }, [isDeletingStock, refreshMarketReviewHistory, refreshStockBar, refreshHistory]);
+  }, [handleDashboardDataRefresh, isDeletingStock, refreshMarketReviewHistory, refreshStockBar, refreshHistory]);
 
   const handleSubmitAnalysis = useCallback(
     (
@@ -1116,13 +1123,12 @@ const HomePage: React.FC = () => {
     void getTodayAnalysisItems(todayDateKey)
       .then((items) => {
         if (active) {
-          setTodayHistoryItems(items);
+          setTodayHistoryItems((previous) => JSON.stringify(previous) === JSON.stringify(items) ? previous : items);
           setTodayAnalysisLoadFailed(false);
         }
       })
       .catch(() => {
         if (active) {
-          setTodayHistoryItems([]);
           setTodayAnalysisLoadFailed(true);
         }
       })
@@ -1464,6 +1470,9 @@ const HomePage: React.FC = () => {
           onAddToWatchlist={watchlistState.addToWatchlist}
           onRemoveFromWatchlist={watchlistState.removeFromWatchlist}
           onRefreshWatchlist={handleRefreshWatchlist}
+          onRefreshHistory={handleRefreshHistory}
+          onRefreshToday={handleDashboardDataRefresh}
+          historyLoadError={stockBarRefreshFailed}
           onAnalyzeWatchlist={handleAnalyzeWatchlist}
           isBatchAnalyzing={isBatchAnalyzingWatchlist}
           batchStatus={batchAnalyzeStatus}
@@ -1489,6 +1498,9 @@ const HomePage: React.FC = () => {
       handleAnalyzeWatchlist,
       handleDeleteStock,
       handleHistoryItemClick,
+      handleRefreshHistory,
+      handleDashboardDataRefresh,
+      stockBarRefreshFailed,
       handleRefreshWatchlist,
       handleTaskPanelCollapsedChange,
       isBatchAnalyzingWatchlist,

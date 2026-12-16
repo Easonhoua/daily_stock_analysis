@@ -3342,7 +3342,7 @@ class DatabaseManager(metaclass=_DatabaseManagerMeta):
         """
         获取历史记录中的不重复股票列表，每只股票取最新一条记录。
 
-        使用子查询按 code 分组取 MAX(id)，再 JOIN 回查完整记录。
+        按 code 分组取 MAX(id)，只对候选 ID 排序截取，再回查完整记录。
         默认排除大盘复盘，避免混入普通个股栏。
 
         Args:
@@ -3381,19 +3381,23 @@ class DatabaseManager(metaclass=_DatabaseManagerMeta):
                 )
             subq = subq.group_by(AnalysisHistory.code).subquery()
 
-            results = (
-                session.execute(
-                    select(AnalysisHistory)
-                    .join(subq, AnalysisHistory.id == subq.c.max_id)
-                    .order_by(
-                        desc(AnalysisHistory.created_at),
-                    )
-                    .limit(limit)
-                )
-                .scalars()
-                .all()
+            # Sorting full reports can spill large snapshots into a SQLite
+            # temporary file. Keep the SQL sort narrow, then order the bounded
+            # result in memory because IN does not preserve subquery order.
+            latest_ids = (
+                select(AnalysisHistory.id)
+                .join(subq, AnalysisHistory.id == subq.c.max_id)
+                .order_by(AnalysisHistory.created_at.desc(), AnalysisHistory.id.desc())
+                .limit(limit)
             )
-            return list(results)
+            records = session.scalars(
+                select(AnalysisHistory).where(AnalysisHistory.id.in_(latest_ids))
+            ).all()
+            return sorted(
+                records,
+                key=lambda record: (record.created_at or datetime.min, record.id),
+                reverse=True,
+            )
 
     def get_latest_analysis_by_query_id(
         self,

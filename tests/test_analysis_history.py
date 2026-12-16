@@ -1005,6 +1005,21 @@ class AnalysisHistoryTestCase(unittest.TestCase):
 
         self.assertEqual([record.code for record in records], ["600519"])
 
+    def test_stock_bar_limits_latest_distinct_reports_in_time_order(self) -> None:
+        with self.db.get_session() as session:
+            for code, day in [("600519", 1), ("000001", 5), ("600519", 4), ("300750", 3)]:
+                session.add(AnalysisHistory(
+                    code=code,
+                    query_id=f"stock-bar-{day}",
+                    created_at=datetime(2026, 1, day),
+                    context_snapshot="x" * 600_000,
+                ))
+            session.commit()
+
+        rows = self.db.get_distinct_stocks_from_history(limit=2)
+        self.assertEqual([row.query_id for row in rows], ["stock-bar-5", "stock-bar-4"])
+        self.assertEqual(len(rows[0].context_snapshot), 600_000)
+
     def test_stock_bar_item_derives_action_fields_from_legacy_advice(self) -> None:
         if get_stock_bar is None:
             self.skipTest("fastapi is not installed in this test environment")

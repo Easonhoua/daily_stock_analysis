@@ -89,7 +89,10 @@ def _screening_unavailable_diagnostics() -> Dict[str, str]:
 class ScreeningOpportunitiesApiTestCase(unittest.TestCase):
     def setUp(self) -> None:
         Config.reset_instance()
-        self.env_patch = patch.dict(os.environ, {"SCREENING_DATA_DIR": ""}, clear=False)
+        self.env_patch = patch.dict(os.environ, {
+            "SCREENING_DATA_DIR": "",
+            "SCREENING_EXCLUDE_STAR_BSE": "false",
+        }, clear=False)
         self.env_patch.start()
 
     def tearDown(self) -> None:
@@ -251,6 +254,34 @@ class ScreeningOpportunitiesApiTestCase(unittest.TestCase):
         self.assertEqual(payload["strategies"][0]["id"], "dual_low")
         self.assertEqual(payload["strategies"][0]["name"], "双低选股")
         self.assertEqual(payload["strategies"][1]["name"], "趋势质量")
+
+    def test_restricted_hotspots_rank_eligible_stocks_and_isolate_old_cache(self) -> None:
+        from src.services.screening.hotspot import discover_hotspots
+
+        with tempfile.TemporaryDirectory() as tmpdir, patch.dict(os.environ, {"SCREENING_DATA_DIR": tmpdir}):
+            old_path = screening_service._screening_hotspot_cache_path()
+            old_detail = screening_service._screening_hotspot_detail_cache_path(provider="akshare", topic="AI")
+            old_path.write_text('{"hotspots": [{"topic": "AI", "leaders": ["旧龙头"]}]}', encoding="utf-8")
+            os.environ["SCREENING_EXCLUDE_STAR_BSE"] = "true"
+            self.assertNotEqual(old_path, screening_service._screening_hotspot_cache_path())
+            self.assertNotEqual(
+                old_detail, screening_service._screening_hotspot_detail_cache_path(provider="akshare", topic="AI")
+            )
+            rows = [
+                {"代码": "688001", "名称": "科创", "涨跌幅": 15},
+                {"代码": "920001", "名称": "北证", "涨跌幅": 12},
+                {"代码": "300750", "名称": "创业", "涨跌幅": 5},
+            ]
+            provider = screening_service.DsaEastMoneyHotspotProvider()
+            with (
+                patch.object(provider, "stock_board_concept_name_em", return_value=pd.DataFrame([{"名称": "AI"}])),
+                patch.object(provider, "stock_board_industry_name_em", return_value=pd.DataFrame()),
+                patch.object(provider, "stock_board_concept_cons_em", return_value=pd.DataFrame(rows)),
+            ):
+                result = discover_hotspots(provider=provider, top=1)
+            self.assertEqual(result[0].leaders, ["创业"])
+            self.assertEqual(result[0].sample_stock_count, 1)
+            self.assertEqual([item["code"] for item in provider._normalize_constituent_records(rows)], ["300750"])
 
     def test_hotspots_returns_screening_hotspot_summaries(self) -> None:
         config = self._config(enabled=True)
@@ -1978,20 +2009,30 @@ class ScreeningOpportunitiesApiTestCase(unittest.TestCase):
     def test_hotspot_provider_detail_fallback_reuses_one_configured_deadline(self) -> None:
         provider = screening_service.DsaEastMoneyHotspotProvider()
         observed_timeouts: List[float] = []
+        # Windows monotonic() can have a 15.6 ms resolution, longer than a step.
+        clock = 100.0
 
         def record_remaining(value: Any) -> Any:
+            nonlocal clock
             observed_timeouts.append(provider._akshare_timeout_seconds())
-            time.sleep(0.005)
+            clock += 0.005
             return value
 
         with (
-            patch.dict(os.environ, {"SCREENING_HOTSPOT_CALL_TIMEOUT_SEC": "0.25"}, clear=False),
+            patch.object(screening_service, "time", SimpleNamespace(monotonic=lambda: clock)),
+            patch.dict(os.environ, {
+                "SCREENING_HOTSPOT_CALL_TIMEOUT_SEC": "0.25",
+                "SCREENING_EXCLUDE_STAR_BSE": "true",
+            }, clear=False),
             patch.object(provider, "_find_board_change", side_effect=lambda _topic: record_remaining({})),
             patch.object(provider, "_is_industry_hotspot", side_effect=lambda _topic: record_remaining(False)),
             patch.object(
                 provider,
                 "stock_board_concept_cons_em",
                 side_effect=lambda _topic: record_remaining(pd.DataFrame([{
+                    "code": "920001",
+                    "name": "北证样本",
+                }, {
                     "code": "000001",
                     "name": "平安银行",
                 }])),

@@ -8,6 +8,8 @@ from __future__ import annotations
 import math
 import re
 
+from data_provider.base import is_bse_code
+
 _NULL_TEXT_VALUES = {"", "nan", "none", "<na>", "na", "null"}
 
 # US-style ticker: ASCII letters/digits with optional dot/dash separators,
@@ -53,6 +55,16 @@ def normalize_code(value: object, *, width: int = 6, allow_ticker: bool = False)
         return text.upper()
     digits = "".join(ch for ch in text if ch.isdigit())
     return digits.zfill(width)[-width:] if digits else ""
+
+
+def is_star_or_bse(value: object) -> bool:
+    """Classify a structured CN stock code, including legacy Beijing listings."""
+    text = safe_text(value).upper()
+    code = normalize_code(text)
+    return (
+        text.startswith("BJ") or text.endswith(".BJ")
+        or code.startswith(("688", "689")) or is_bse_code(code)
+    )
 
 
 def safe_float(value: object, default: float | None = None) -> float | None:

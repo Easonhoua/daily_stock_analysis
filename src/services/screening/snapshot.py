@@ -26,6 +26,7 @@ from data_provider.tushare_fetcher import (
     _build_tushare_token_scope,
     is_tushare_permission_error,
 )
+from src.services.screening.config import exclude_star_bse
 from src.services.screening.source_guard import call_with_timeout, parse_source_timeout_seconds
 
 logger = logging.getLogger(__name__)
@@ -306,6 +307,7 @@ def _write_last_good_snapshot(
             "created_at": datetime.now(timezone.utc).isoformat(),
             "metadata": {
                 "snapshot_source": str(df.attrs.get("snapshot_source", "")),
+                "excluded_star_bse": bool(df.attrs.get("excluded_star_bse")),
                 "source_priority": [
                     str(source).strip()
                     for source in (source_priority or [])
@@ -350,6 +352,8 @@ def _read_last_good_snapshot(
         if not isinstance(metadata, dict):
             raise ValueError("missing cache metadata")
         cached_snapshot_source = str(metadata.get("snapshot_source", "")).strip()
+        if metadata.get("excluded_star_bse") and not exclude_star_bse():
+            return None  # A restricted snapshot cannot represent the full market.
         if fresh and requested_snapshot_sources is not None:
             requested_priority = [
                 str(source).strip()
@@ -530,6 +534,11 @@ def _fetch_em_datacenter() -> pd.DataFrame:
     all_items = []
     page = 1
     page_size = 500
+    restricted = exclude_star_bse()
+    markets = ["上交所主板", "深交所主板", "深交所创业板"]
+    if not restricted:
+        markets.extend(["上交所科创板", "北交所"])
+    market_filter = '(MARKET+in+("' + '","'.join(markets) + '"))'
 
     while True:
         params = {
@@ -540,7 +549,7 @@ def _fetch_em_datacenter() -> pd.DataFrame:
             "sty": "SECUCODE,SECURITY_CODE,SECURITY_NAME_ABBR,NEW_PRICE,"
                    "CHANGE_RATE,VOLUME_RATIO,DEAL_AMOUNT,TURNOVERRATE,"
                    "PE9,PBNEWMRQ,TOTAL_MARKET_CAP,CIRCULATION_MARKET_CAP",
-            "filter": '(MARKET+in+("上交所主板","深交所主板","深交所创业板","上交所科创板","北交所"))',
+            "filter": market_filter,
             "source": "SELECT_SECURITIES",
             "client": "WEB",
         }
@@ -567,6 +576,7 @@ def _fetch_em_datacenter() -> pd.DataFrame:
         raise RuntimeError("em_datacenter returned no data")
 
     df = pd.DataFrame(all_items)
+    df.attrs["excluded_star_bse"] = restricted
     return _normalize(df, source="em_datacenter")
 
 

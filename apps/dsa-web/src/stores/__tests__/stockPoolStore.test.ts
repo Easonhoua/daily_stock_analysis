@@ -142,6 +142,20 @@ describe('stockPoolStore', () => {
     expect(state.isLoadingReport).toBe(false);
   });
 
+  it('detects additions and deletions without replacing the current history during a check', async () => {
+    const page = { total: 2, page: 1, limit: 20, items: [historyItem] };
+    vi.mocked(historyApi.getList).mockResolvedValue(page);
+    const store = useStockPoolStore.getState();
+    await store.refreshHistory(true);
+    expect(await store.hasHistoryChanged()).toBe(false);
+    expect(historyApi.getList).toHaveBeenLastCalledWith(expect.objectContaining({ limit: 1 }));
+    vi.mocked(historyApi.getList).mockResolvedValueOnce({ ...page, total: 1 });
+    expect(await store.hasHistoryChanged()).toBe(true);
+    vi.mocked(historyApi.getList).mockResolvedValueOnce({ ...page, items: [{ ...historyItem, id: 99 }] });
+    expect(await store.hasHistoryChanged()).toBe(true);
+    expect(useStockPoolStore.getState().historyItems).toEqual([historyItem]);
+  });
+
   it('opens same-stock history trend and loads more records', async () => {
     const olderItem = {
       ...historyItem,

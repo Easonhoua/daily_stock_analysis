@@ -86,6 +86,9 @@ interface HomeStockWorkspaceProps {
   onAddToWatchlist: (code: string) => Promise<void>;
   onRemoveFromWatchlist: (code: string) => Promise<void>;
   onRefreshWatchlist: () => Promise<void>;
+  onRefreshHistory: () => Promise<void>;
+  onRefreshToday: () => void;
+  historyLoadError: boolean;
   onAnalyzeWatchlist: (mode: WatchlistAnalyzeMode) => Promise<void>;
   isBatchAnalyzing: boolean;
   batchStatus: BatchStatus | null;
@@ -395,6 +398,9 @@ export const HomeStockWorkspace: React.FC<HomeStockWorkspaceProps> = ({
   onAddToWatchlist,
   onRemoveFromWatchlist,
   onRefreshWatchlist,
+  onRefreshHistory,
+  onRefreshToday,
+  historyLoadError,
   onAnalyzeWatchlist,
   isBatchAnalyzing,
   batchStatus,
@@ -498,6 +504,21 @@ export const HomeStockWorkspace: React.FC<HomeStockWorkspaceProps> = ({
     </div>
   );
 
+  const refreshButton = (label: string, busy: boolean, onClick: () => void) => (
+    <Button
+      type="button"
+      variant="ghost"
+      size="xsm"
+      className="h-7 w-7 px-0"
+      disabled={busy || (activeTab === 'history' && isDeleting)}
+      onClick={onClick}
+      aria-label={label}
+      title={label}
+    >
+      <RefreshCw className={`h-3.5 w-3.5 ${busy ? 'animate-spin' : ''}`} aria-hidden="true" />
+    </Button>
+  );
+
   if (activeTab === 'history') {
     return (
       <div
@@ -508,6 +529,8 @@ export const HomeStockWorkspace: React.FC<HomeStockWorkspaceProps> = ({
         <StockBar
           items={historyItems}
           isLoading={isLoadingHistory}
+          refreshAction={refreshButton(t('watchlist.refreshHistory'), isLoadingHistory, onRefreshHistory)}
+          refreshFailed={historyLoadError}
           selectedStockCode={selectedStockCode}
           selectedRecordId={selectedRecordId}
           onItemClick={onHistoryItemClick}
@@ -537,20 +560,10 @@ export const HomeStockWorkspace: React.FC<HomeStockWorkspaceProps> = ({
               actions={(
                 <div className="flex items-center gap-1.5">
                   <span className="text-[11px] text-muted-text">{t('common.itemsCount', { count: watchlistRows.length })}</span>
-                  <Button
-                    type="button"
-                    variant="ghost"
-                    size="xsm"
-                    className="h-7 w-7 px-0"
-                    disabled={watchlistLoading}
-                    onClick={() => {
-                      setWorkspaceNotice(null);
-                      void onRefreshWatchlist();
-                    }}
-                    aria-label={t('watchlist.refreshAria')}
-                  >
-                    <RefreshCw className="h-3.5 w-3.5" aria-hidden="true" />
-                  </Button>
+                  {refreshButton(t('watchlist.refreshAria'), watchlistLoading, () => {
+                    setWorkspaceNotice(null);
+                    void onRefreshWatchlist();
+                  })}
                 </div>
               )}
             />
@@ -634,7 +647,12 @@ export const HomeStockWorkspace: React.FC<HomeStockWorkspaceProps> = ({
               title={t('watchlist.todayTitle')}
               titleClassName="text-sm font-medium"
               leading={<CalendarDays className="h-4 w-4 text-cyan" aria-hidden="true" />}
-              actions={<span className="text-[11px] text-muted-text">{t('common.itemsCount', { count: todayItems.length })}</span>}
+              actions={(
+                <div className="flex items-center gap-1.5">
+                  <span className="text-[11px] text-muted-text">{t('common.itemsCount', { count: todayItems.length })}</span>
+                  {refreshButton(t('watchlist.refreshToday'), isLoadingTodayItems, onRefreshToday)}
+                </div>
+              )}
             />
             <div className="flex flex-wrap gap-1.5">
               <Badge variant="default" className="gap-1 shadow-none text-[11px]">
@@ -692,9 +710,9 @@ export const HomeStockWorkspace: React.FC<HomeStockWorkspaceProps> = ({
               ))}
             </div>
           )
-        ) : isLoadingTodayItems ? (
+        ) : isLoadingTodayItems && todayItems.length === 0 ? (
           <DashboardStateBlock loading compact title={t('watchlist.loading')} />
-        ) : todayLoadError ? (
+        ) : todayLoadError && todayItems.length === 0 ? (
           <DashboardStateBlock
             compact
             title={t('watchlist.todayLoadErrorTitle')}
@@ -708,6 +726,9 @@ export const HomeStockWorkspace: React.FC<HomeStockWorkspaceProps> = ({
           />
         ) : (
           <div className="space-y-2">
+            {todayLoadError && (
+              <p role="status" className="text-xs text-warning">{t('watchlist.listRefreshFailed')}</p>
+            )}
             <div className="flex items-center gap-2 text-[11px] text-muted-text">
               <ArrowDownWideNarrow className="h-3.5 w-3.5" aria-hidden="true" />
               {t('watchlist.todaySortHint')}

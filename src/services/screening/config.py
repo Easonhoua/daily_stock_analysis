@@ -106,6 +106,11 @@ def _parse_bool_env(name: str, default: bool) -> bool:
     return value.strip().lower() in {"1", "true", "yes", "on"}
 
 
+def exclude_star_bse() -> bool:
+    """Shared by screening and the independently refreshed hotspot feed."""
+    return _parse_bool_env("SCREENING_EXCLUDE_STAR_BSE", False)
+
+
 def _parse_csv_env(name: str, default: list[str] | None = None) -> list[str]:
     value = os.getenv(name)
     if value is None:

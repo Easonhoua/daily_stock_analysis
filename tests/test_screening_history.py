@@ -32,6 +32,19 @@ class ScreeningHistoryTestCase(unittest.TestCase):
     def tearDown(self) -> None:
         DatabaseManager.reset_instance()
 
+    def test_board_filter_on_restore_keeps_original_history(self) -> None:
+        service = ScreeningService(self.config, db_manager=self.db)
+        self.db.save_screening_run({
+            "run_id": "prior", "strategy": "dual_low", "market": "cn", "candidate_count": 3,
+            "candidates": [{"code": code} for code in ("688001", "920001", "300750")],
+        })
+        with patch.dict("os.environ", {"SCREENING_EXCLUDE_STAR_BSE": "true"}):
+            view = service.history_detail("prior")
+        self.assertEqual(view["result"]["candidates"], [{"code": "300750"}])
+        self.assertEqual(view["candidate_count"], 1)
+        self.assertEqual(view["result"]["candidate_count"], 1)
+        self.assertEqual(len(self.db.get_screening_run("prior")["result"]["candidates"]), 3)
+
     def test_pre_enriched_news_refresh_survives_screen_and_history(self) -> None:
         """Keep the refresh gates and search-response adapter real through persistence."""
         for published_date, location, kind, title in product(

@@ -18,6 +18,7 @@ const createTask = () => ({
 });
 
 const defaultMocks = {
+  hasHistoryChanged: vi.fn().mockResolvedValue(false),
   loadStockBar: vi.fn().mockResolvedValue(undefined),
   refreshStockBar: vi.fn().mockResolvedValue(undefined),
   loadMarketReviewHistory: vi.fn().mockResolvedValue(undefined),
@@ -34,7 +35,7 @@ describe('useDashboardLifecycle', () => {
     vi.useRealTimers();
   });
 
-  it('loads history, refreshes on interval, and reacts to visibility changes', () => {
+  it('only reloads lists when a visible background check detects a change', async () => {
     const loadInitialHistory = vi.fn().mockResolvedValue(undefined);
     const refreshHistory = vi.fn().mockResolvedValue(undefined);
     const refreshActiveTasks = vi.fn().mockResolvedValue(undefined);
@@ -58,15 +59,18 @@ describe('useDashboardLifecycle', () => {
     expect(defaultMocks.loadMarketReviewHistory).toHaveBeenCalledTimes(1);
     expect(refreshActiveTasks).toHaveBeenCalledTimes(1);
 
-    act(() => {
-      vi.advanceTimersByTime(30_000);
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(120_000);
     });
-    expect(refreshHistory).toHaveBeenCalledWith(true);
-    expect(defaultMocks.refreshMarketReviewHistory).toHaveBeenCalledWith(true);
-    expect(refreshActiveTasks).toHaveBeenCalledTimes(2);
-    expect(onDashboardDataRefresh).toHaveBeenCalledTimes(1);
+    expect(defaultMocks.hasHistoryChanged).toHaveBeenCalledTimes(1);
+    expect(refreshHistory).not.toHaveBeenCalled();
+    expect(defaultMocks.refreshStockBar).not.toHaveBeenCalled();
+    expect(defaultMocks.refreshMarketReviewHistory).not.toHaveBeenCalled();
+    expect(refreshActiveTasks).toHaveBeenCalledTimes(5);
+    expect(onDashboardDataRefresh).not.toHaveBeenCalled();
 
-    act(() => {
+    defaultMocks.hasHistoryChanged.mockResolvedValueOnce(true);
+    await act(async () => {
       Object.defineProperty(document, 'visibilityState', {
         configurable: true,
         value: 'visible',
@@ -74,10 +78,11 @@ describe('useDashboardLifecycle', () => {
       document.dispatchEvent(new Event('visibilitychange'));
     });
 
-    expect(refreshHistory).toHaveBeenCalledTimes(2);
-    expect(defaultMocks.refreshMarketReviewHistory).toHaveBeenCalledTimes(2);
-    expect(refreshActiveTasks).toHaveBeenCalledTimes(3);
-    expect(onDashboardDataRefresh).toHaveBeenCalledTimes(2);
+    expect(refreshHistory).toHaveBeenCalledWith(true);
+    expect(defaultMocks.refreshStockBar).toHaveBeenCalledTimes(1);
+    expect(defaultMocks.refreshMarketReviewHistory).toHaveBeenCalledWith(true);
+    expect(refreshActiveTasks).toHaveBeenCalledTimes(6);
+    expect(onDashboardDataRefresh).toHaveBeenCalledTimes(1);
   });
 
   it('cleans pending task removal timers on unmount', () => {

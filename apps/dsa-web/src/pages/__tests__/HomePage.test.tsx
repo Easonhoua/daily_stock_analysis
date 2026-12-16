@@ -343,9 +343,9 @@ describe('HomePage', () => {
       </MemoryRouter>,
     );
 
-    expect(await screen.findByText('开始分析')).toBeInTheDocument();
-    expect(screen.getByRole('heading', { name: '开始分析', level: 3 })).toBeInTheDocument();
-    expect(screen.getByText('输入股票代码进行分析，或从左侧选择历史报告查看。')).toBeInTheDocument();
+    expect(await screen.findByRole('heading', { name: '开启你的研究路径' })).toBeInTheDocument();
+    expect(screen.getByRole('link', { name: /发现投资线索/ })).toHaveAttribute('href', '/screening');
+    expect(screen.getByRole('button', { name: '刷新历史列表' })).toBeEnabled();
     expect(screen.getByText('暂无个股记录')).toBeInTheDocument();
   });
 
@@ -2075,6 +2075,33 @@ describe('HomePage', () => {
 
     expect(await screen.findByText('今日排行加载失败')).toBeInTheDocument();
     expect(screen.queryByRole('button', { name: /Apple/ })).not.toBeInTheDocument();
+  });
+
+  it('keeps visible rows during manual history and today refreshes, including failed retries', async () => {
+    const today = new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Shanghai' }).format(new Date());
+    const item = { ...historyItem, createdAt: `${today}T10:00:00` };
+    vi.mocked(historyApi.getStockBarList).mockResolvedValue({
+      total: 1, items: [{ ...item, lastAnalysisTime: item.createdAt, analysisCount: 1 }],
+    });
+    vi.mocked(historyApi.getList).mockImplementation(async (params) => ({
+      total: params?.limit === 100 ? 1 : 0, page: 1, limit: params?.limit ?? 20,
+      items: params?.limit === 100 ? [item] : [],
+    }));
+    render(<MemoryRouter><HomePage /></MemoryRouter>);
+    const row = await screen.findByRole('button', { name: /600519.*历史记录/ });
+    const historyButton = screen.getByRole('button', { name: '刷新历史列表' });
+    fireEvent.click(historyButton);
+    expect(historyButton).toBeDisabled();
+    expect(row).toBeInTheDocument();
+    await waitFor(() => expect(historyButton).toBeEnabled());
+    expect(historyApi.getStockBarList).toHaveBeenCalledTimes(2);
+    fireEvent.click(screen.getByRole('button', { name: '今日' }));
+    const todayRow = await screen.findByRole('button', { name: /600519/ });
+    vi.mocked(historyApi.getList).mockRejectedValueOnce(new Error('offline'));
+    fireEvent.click(screen.getByRole('button', { name: '刷新今日分析' }));
+    expect(await screen.findByText('刷新失败，请稍后重试。')).toBeInTheDocument();
+    expect(todayRow).toBeInTheDocument();
+    expect(historyApi.getDetail).not.toHaveBeenCalled();
   });
 
   it('refreshes the Today ranking after a stock analysis task completes', async () => {

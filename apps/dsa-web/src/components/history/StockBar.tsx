@@ -9,6 +9,8 @@ import { useUiLanguage } from '../../contexts/UiLanguageContext';
 interface StockBarProps {
   items: StockBarItemType[];
   isLoading: boolean;
+  refreshAction?: React.ReactNode;
+  refreshFailed?: boolean;
   selectedStockCode?: string;
   selectedRecordId?: number;
   onItemClick: (recordId: number) => void;
@@ -24,6 +26,8 @@ interface StockBarProps {
 export const StockBar: React.FC<StockBarProps> = ({
   items,
   isLoading,
+  refreshAction,
+  refreshFailed,
   selectedStockCode,
   selectedRecordId,
   onItemClick,
@@ -93,16 +97,22 @@ export const StockBar: React.FC<StockBarProps> = ({
               </svg>
             )}
             headingClassName="items-center"
-            actions={
-              selectedCount > 0 ? (
-                <Badge variant="info" size="sm" className="animate-in fade-in zoom-in duration-200">
-                  {t('common.selectedCount', { count: selectedCount })}
-                </Badge>
-              ) : items.length > 0 ? (
-                <span className="text-[11px] text-muted-text">{t('common.itemsCount', { count: items.length })}</span>
-              ) : undefined
-            }
+            actions={(
+              <div className="flex items-center gap-1.5">
+                {selectedCount > 0 ? (
+                  <Badge variant="info" size="sm" className="animate-in fade-in zoom-in duration-200">
+                    {t('common.selectedCount', { count: selectedCount })}
+                  </Badge>
+                ) : (
+                  <span className="text-[11px] text-muted-text">{t('common.itemsCount', { count: items.length })}</span>
+                )}
+                {refreshAction}
+              </div>
+            )}
           />
+          {refreshFailed && !isLoading && (
+            <p role="status" className="text-xs text-warning">{t('watchlist.listRefreshFailed')}</p>
+          )}
 
           {items.length > 0 && onDeleteStock && (
             <div className="flex items-center gap-2">
@@ -136,7 +146,7 @@ export const StockBar: React.FC<StockBarProps> = ({
           )}
         </div>
 
-        {isLoading ? (
+        {isLoading && items.length === 0 ? (
           <DashboardStateBlock
             loading
             compact

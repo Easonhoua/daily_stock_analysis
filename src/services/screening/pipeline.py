@@ -12,7 +12,7 @@ from typing import Callable
 
 import pandas as pd
 
-from src.services.screening.config import Config
+from src.services.screening.config import Config, exclude_star_bse
 from src.services.screening.candidate_context import collect_candidate_context
 from src.services.screening.context import build_llm_context
 from src.services.screening.daily import enrich_daily_features
@@ -27,6 +27,7 @@ from src.services.screening.filter import (
 from src.services.screening.industry import enrich_industry_concepts
 from src.services.screening.models import Pick, ScreenResult
 from src.services.screening.normalize import (
+    is_star_or_bse,
     normalize_code,
     safe_bool as _safe_bool,
     safe_float as _safe_float,
@@ -148,14 +149,21 @@ def screen(
 
     # 2. Fetch snapshot
     _emit_progress(progress_callback, 25, "正在读取全市场快照")
+    restrict_boards = market == "cn" and exclude_star_bse()
+    required_columns = _required_snapshot_columns(snapshot_filters)
+    if restrict_boards:
+        required_columns.append("code")
     snapshot_df = fetch_snapshot_with_fallback(
         config.snapshot_source_priority,
-        required_columns=_required_snapshot_columns(snapshot_filters),
+        required_columns=required_columns,
         fallback_snapshot_path=config.fallback_snapshot_path,
         fallback_max_age_hours=config.snapshot_fallback_max_age_hours,
         cache_ttl_seconds=config.snapshot_cache_ttl_seconds,
         market=market,
     )
+    # Apply to live, fresh and fallback snapshots before any per-stock work.
+    if restrict_boards:
+        snapshot_df = snapshot_df.loc[~snapshot_df["code"].map(is_star_or_bse)].copy()
     effective_industry_map_files = (
         list(industry_map_files)
         if industry_map_files is not None
@@ -167,7 +175,9 @@ def screen(
         else config.industry_provider
     )
     effective_industry_provider = str(effective_industry_provider or "none").strip().lower()
-    if effective_industry_map_files or effective_industry_provider not in {"", "none", "off", "false"}:
+    if not snapshot_df.empty and (
+        effective_industry_map_files or effective_industry_provider not in {"", "none", "off", "false"}
+    ):
         snapshot_df, industry_notes = enrich_industry_concepts(
             snapshot_df,
             map_files=effective_industry_map_files,

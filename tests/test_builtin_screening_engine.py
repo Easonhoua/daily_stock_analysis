@@ -144,6 +144,46 @@ def test_screening_config_reads_snapshot_cache_ttl() -> None:
     assert config.snapshot_cache_ttl_seconds == 120.0
 
 
+def test_board_exclusion_before_scoring_on_cached_snapshots(tmp_path, monkeypatch) -> None:
+    path = tmp_path / "snapshot.json"
+    codes = ["sh688001", "689009.SH", "920001.BJ", "bj430047", 830001, "870001", "880001", "300750", "600519"]
+    frame = pd.DataFrame({
+        "code": codes, "name": codes, "price": 20, "amount": 2e8,
+        "total_mv": 1e10, "pe_ratio": 20, "pb_ratio": 2, "change_pct": 1.0,
+    })
+    frame["name"] = frame["name"].astype(str)
+    frame.attrs["snapshot_source"] = "sina"
+    screening_snapshot._write_last_good_snapshot(path, frame, source_priority=["sina"])
+    config = ScreeningRuntimeConfig(fallback_snapshot_path=path, snapshot_source_priority=["sina"])
+    monkeypatch.setenv("SCREENING_EXCLUDE_STAR_BSE", "true")
+    result = screening_pipeline.screen("balanced_alpha", config=config, use_llm=False)
+    assert result.snapshot_count == result.after_filter_count == 2
+    assert {pick.code for pick in result.picks} == {"300750", "600519"}
+
+    config.snapshot_source_priority = []
+    config.snapshot_cache_ttl_seconds = 0
+    fallback = screening_pipeline.screen("balanced_alpha", config=config, use_llm=False)
+    assert fallback.snapshot_count == 2
+    monkeypatch.setenv("SCREENING_EXCLUDE_STAR_BSE", "false")
+    full = screening_pipeline.screen("balanced_alpha", config=config, use_llm=False)
+    assert full.snapshot_count == len(codes)
+
+
+def test_eastmoney_request_and_cache_follow_board_scope(tmp_path, monkeypatch) -> None:
+    path = tmp_path / "snapshot.json"
+    monkeypatch.setenv("SCREENING_EXCLUDE_STAR_BSE", "true")
+    with patch.object(screening_snapshot, "_eastmoney_get") as get:
+        get.return_value.json.return_value = {
+            "success": True, "result": {"count": 1, "data": [{"SECURITY_CODE": "300750", "NEW_PRICE": 20}]},
+        }
+        df = screening_snapshot._fetch_em_datacenter()
+        markets = get.call_args.kwargs["params"]["filter"]
+        assert "创业板" in markets and "科创板" not in markets and "北交所" not in markets
+    screening_snapshot._write_last_good_snapshot(path, df)
+    monkeypatch.setenv("SCREENING_EXCLUDE_STAR_BSE", "false")
+    assert screening_snapshot._read_last_good_snapshot(path, required_columns=[], source_errors=[]) is None
+
+
 def test_pipeline_passes_daily_history_cache_settings_to_enrichment(monkeypatch) -> None:
     snapshot_df = pd.DataFrame(
         [

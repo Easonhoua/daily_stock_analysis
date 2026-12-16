@@ -34,6 +34,8 @@ from src.config import Config, get_configured_llm_models, normalize_llm_channel_
 from src.services.screening import REFERENCE_PROJECT, REFERENCE_REVISION, __version__ as SCREENING_VERSION
 from src.services.screening import hotspot as screening_hotspot
 from src.services.screening.config import Config as ScreeningPipelineConfig
+from src.services.screening.config import exclude_star_bse
+from src.services.screening.normalize import is_star_or_bse
 from src.services.screening.pipeline import screen as run_screening_pipeline
 from src.services.screening.source_guard import parse_source_timeout_seconds
 from src.services.screening.strategy import list_strategies as load_screening_strategies
@@ -117,20 +119,25 @@ def _resolve_screening_data_dir() -> Path:
     return DSA_SCREENING_DATA_DIR
 
 
+def _hotspot_scope(path: Path) -> Path:
+    # Old caches may contain leaders by name only. Never mix the two universes.
+    return path.parent / "exclude_star_bse" / path.name if exclude_star_bse() else path
+
+
 def _screening_hotspot_cache_path() -> Path:
     if _env_text(os.getenv("SCREENING_DATA_DIR")):
-        return _resolve_screening_data_dir() / "hotspots.json"
-    return DSA_SCREENING_HOTSPOT_CACHE_PATH
+        return _hotspot_scope(_resolve_screening_data_dir() / "hotspots.json")
+    return _hotspot_scope(DSA_SCREENING_HOTSPOT_CACHE_PATH)
 
 
 def _screening_hotspot_history_path() -> Path:
     if _env_text(os.getenv("SCREENING_DATA_DIR")):
-        return _resolve_screening_data_dir() / "hotspot.history.jsonl"
-    return DSA_SCREENING_HOTSPOT_HISTORY_PATH
+        return _hotspot_scope(_resolve_screening_data_dir() / "hotspot.history.jsonl")
+    return _hotspot_scope(DSA_SCREENING_HOTSPOT_HISTORY_PATH)
 
 
 def _screening_hotspot_detail_cache_dir() -> Path:
-    return _resolve_screening_data_dir() / "hotspot_details"
+    return _hotspot_scope(_resolve_screening_data_dir() / "hotspot_details")
 
 
 def _screening_hotspot_detail_cache_path(*, provider: str, topic: str) -> Path:
@@ -946,6 +953,19 @@ class ScreeningService:
                     "message": f"选股运行 {run_id} 不存在。",
                 },
             )
+        # The Web client automatically restores the previous run after reload.
+        # Restrict that view without rewriting the stored research record.
+        result = run.get("result")
+        if exclude_star_bse() and run.get("market") == "cn" and isinstance(result, dict):
+            candidates = result.get("candidates")
+            if isinstance(candidates, list):
+                visible = [
+                    item for item in candidates
+                    if isinstance(item, dict) and not is_star_or_bse(item.get("code"))
+                ]
+                if len(visible) != len(candidates):
+                    result = {**result, "candidates": visible, "candidate_count": len(visible)}
+                    run = {**run, "result": result, "candidate_count": len(visible)}
         return {"enabled": True, **run}
 
     def source_history(self, *, limit: int = 100) -> Dict[str, Any]:
@@ -2415,7 +2435,8 @@ class DsaEastMoneyHotspotProvider:
         if not stocks and summary:
             stock_code = _env_text(summary.get("板块异动最频繁个股及所属类型-股票代码"))
             stock_name = _env_text(summary.get("板块异动最频繁个股及所属类型-股票名称"))
-            if stock_code or stock_name:
+            eligible = not exclude_star_bse() or (stock_code and not is_star_or_bse(stock_code))
+            if eligible and (stock_code or stock_name):
                 stocks.append({
                     "code": stock_code,
                     "name": stock_name,
@@ -2488,6 +2509,16 @@ class DsaEastMoneyHotspotProvider:
             timeout=self._akshare_timeout_seconds(),
             call_name="screening.stock_board_change_em",
         )
+        if exclude_star_bse() and df is not None and not df.empty:
+            code_col = "板块异动最频繁个股及所属类型-股票代码"
+            name_col = "板块异动最频繁个股及所属类型-股票名称"
+            if code_col in df:
+                mask = df[code_col].map(lambda value: not _env_text(value) or is_star_or_bse(value))
+                df = df.copy()
+                for column in df.columns.intersection([code_col, name_col]):
+                    df[column] = df[column].astype(object).mask(mask, "")
+            elif name_col in df:
+                df = df.assign(**{name_col: ""})
         self._board_changes_raw_cache = df
         return df.copy() if df is not None else df
 
@@ -2557,7 +2588,7 @@ class DsaEastMoneyHotspotProvider:
                 "name": str(row.get("f14") or "").strip(),
                 "change_pct": row.get("f3"),
                 "rank": index + 1,
-                "leader": str(row.get("f140") or row.get("f128") or "").strip(),
+                "leader": "" if exclude_star_bse() else str(row.get("f140") or row.get("f128") or "").strip(),
                 "up_count": row.get("f104"),
                 "down_count": row.get("f105"),
                 "source": "eastmoney_push2_board_spot",
@@ -2974,8 +3005,11 @@ class DsaEastMoneyHotspotProvider:
         if df.empty:
             return []
         records = []
+        restricted = exclude_star_bse()
         for _, row in df.iterrows():
             code = _env_text(row.get("code") or row.get("代码") or row.get("证券代码"))
+            if restricted and (not code or is_star_or_bse(code)):
+                continue
             name = _env_text(row.get("name") or row.get("名称") or row.get("股票名称"))
             if not code and not name:
                 continue

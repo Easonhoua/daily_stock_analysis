@@ -15,6 +15,8 @@ from typing import Any
 
 import pandas as pd
 
+from src.services.screening.config import exclude_star_bse
+from src.services.screening.normalize import is_star_or_bse
 from src.services.screening.industry import (
     _board_heat_score,
     _normalize_code,
@@ -958,9 +960,11 @@ def _normalize_stock_rows(frame: pd.DataFrame) -> list[HotspotStock]:
     if frame is None or frame.empty:
         return []
     stocks: list[HotspotStock] = []
+    restricted = exclude_star_bse()
     for _, row in frame.iterrows():
-        code = _normalize_code(_row_value(row, ["code", "代码", "证券代码"]))
-        if not code:
+        raw_code = _row_value(row, ["code", "代码", "证券代码"])
+        code = _normalize_code(raw_code)
+        if not code or (restricted and is_star_or_bse(raw_code)):
             continue
         change_pct = _safe_float(_row_value(row, ["change_pct", "涨跌幅", "涨幅"]))
         amount = _safe_float(_row_value(row, ["amount", "成交额", "成交金额"]))

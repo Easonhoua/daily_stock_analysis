@@ -5,6 +5,7 @@ import { useTaskStream } from './useTaskStream';
 type UseDashboardLifecycleOptions = {
   loadInitialHistory: () => Promise<void>;
   refreshHistory: (silent?: boolean) => Promise<void>;
+  hasHistoryChanged: () => Promise<boolean>;
   refreshHistoryForCompletedTask?: (task: TaskInfo) => Promise<void>;
   refreshActiveTasks: () => Promise<void>;
   loadStockBar: () => Promise<void>;
@@ -24,6 +25,7 @@ type UseDashboardLifecycleOptions = {
 export function useDashboardLifecycle({
   loadInitialHistory,
   refreshHistory,
+  hasHistoryChanged,
   refreshHistoryForCompletedTask,
   refreshActiveTasks,
   loadStockBar,
@@ -57,35 +59,38 @@ export function useDashboardLifecycle({
       return;
     }
 
-    const intervalId = window.setInterval(() => {
-      void refreshHistory(true);
-      void refreshStockBar();
-      void refreshMarketReviewHistory?.(true);
-      void refreshActiveTasks();
-      onDashboardDataRefresh?.();
-    }, 30_000);
-
-    return () => window.clearInterval(intervalId);
-  }, [enabled, onDashboardDataRefresh, refreshHistory, refreshMarketReviewHistory, refreshStockBar, refreshActiveTasks]);
-
-  useEffect(() => {
-    if (!enabled) {
-      return;
-    }
+    // CLI and scheduled runs can write reports without sending a task event.
+    let disposed = false;
+    let checking = false;
+    const checkHistory = async () => {
+      if (checking || document.hidden) return;
+      checking = true;
+      try {
+        if (!(await hasHistoryChanged()) || disposed || document.hidden) return;
+        onDashboardDataRefresh?.();
+        await Promise.allSettled([refreshHistory(true), refreshStockBar(), refreshMarketReviewHistory?.(true)]);
+      } finally {
+        checking = false;
+      }
+    };
+    const taskTimer = window.setInterval(() => void refreshActiveTasks(), 30_000);
+    const historyTimer = window.setInterval(() => void checkHistory(), 120_000);
 
     const handleVisibilityChange = () => {
       if (document.visibilityState === 'visible') {
-        void refreshHistory(true);
-        void refreshStockBar();
-        void refreshMarketReviewHistory?.(true);
         void refreshActiveTasks();
-        onDashboardDataRefresh?.();
+        void checkHistory();
       }
     };
 
     document.addEventListener('visibilitychange', handleVisibilityChange);
-    return () => document.removeEventListener('visibilitychange', handleVisibilityChange);
-  }, [enabled, onDashboardDataRefresh, refreshHistory, refreshMarketReviewHistory, refreshStockBar, refreshActiveTasks]);
+    return () => {
+      disposed = true;
+      window.clearInterval(taskTimer);
+      window.clearInterval(historyTimer);
+      document.removeEventListener('visibilitychange', handleVisibilityChange);
+    };
+  }, [enabled, hasHistoryChanged, onDashboardDataRefresh, refreshHistory, refreshMarketReviewHistory, refreshStockBar, refreshActiveTasks]);
 
   useEffect(() => {
     return () => {
@@ -112,6 +117,10 @@ export function useDashboardLifecycle({
     },
     onTaskCompleted: (task) => {
       syncTaskUpdated(task);
+      if (task.reportType === 'screening_screen') {
+        scheduleTaskRemoval(task.taskId, 2_000);
+        return;
+      }
       onCompletedTaskDataRefreshStarted?.(task);
       const historyRefresh = refreshHistoryForCompletedTask
         ? refreshHistoryForCompletedTask(task)

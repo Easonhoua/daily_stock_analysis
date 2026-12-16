@@ -42,6 +42,7 @@ type CompletedTaskSelectionIntent = {
 let reportRequestSeq = 0;
 let analyzeRequestSeq = 0;
 let historyRequestSeq = 0;
+let historySnapshotKey: string | undefined;
 let marketReviewHistoryRequestSeq = 0;
 let stockHistoryRequestSeq = 0;
 let stockBarRequestSeq = 0;
@@ -101,6 +102,7 @@ export interface StockPoolState {
   loadMoreStockHistory: () => Promise<void>;
   loadInitialHistory: () => Promise<void>;
   refreshHistory: (silent?: boolean) => Promise<void>;
+  hasHistoryChanged: () => Promise<boolean>;
   refreshHistoryForCompletedTask: (task: TaskInfo) => Promise<void>;
   loadMoreHistory: () => Promise<void>;
   loadMarketReviewHistory: () => Promise<void>;
@@ -168,6 +170,10 @@ const initialState = {
   isLoadingStockBar: false,
   stockBarRefreshFailed: false,
 };
+
+function historyKey(date: string, response: HistoryListResponse) {
+  return JSON.stringify([date, response.total, response.items[0]?.id]);
+}
 
 function buildHistoryParams(page: number) {
   return {
@@ -485,9 +491,13 @@ async function fetchHistory(
   }
 
   try {
-    const response = await historyApi.getList(buildHistoryParams(page));
+    const params = buildHistoryParams(page);
+    const response = await historyApi.getList(params);
     if (requestId !== historyRequestSeq) {
       return null;
+    }
+    if (reset) {
+      historySnapshotKey = historyKey(params.endDate, response);
     }
 
     if (silent && reset) {
@@ -676,6 +686,20 @@ export const useStockPoolStore = create<StockPoolState>((set, get) => ({
 
   refreshHistory: async (silent = false) => {
     await fetchHistory(get, set, { reset: true, silent });
+  },
+
+  hasHistoryChanged: async () => {
+    const requestId = historyRequestSeq;
+    const params = buildHistoryParams(1);
+    try {
+      const response = await historyApi.getList({ ...params, limit: 1 });
+      return requestId === historyRequestSeq && (
+        get().stockBarRefreshFailed || historyKey(params.endDate, response) !== historySnapshotKey
+      );
+    } catch {
+      // An unavailable probe says nothing about the current list. Retry next time.
+      return false;
+    }
   },
 
   refreshHistoryForCompletedTask: async (task) => {
@@ -1051,6 +1075,7 @@ export const useStockPoolStore = create<StockPoolState>((set, get) => ({
 
   resetDashboardState: () => {
     historyRequestSeq += 1;
+    historySnapshotKey = undefined;
     marketReviewHistoryRequestSeq += 1;
     stockHistoryRequestSeq += 1;
     reportRequestSeq = 0;
@@ -1102,7 +1127,11 @@ export const useStockPoolStore = create<StockPoolState>((set, get) => ({
       if (requestSeq !== stockBarRequestSeq) {
         return;
       }
-      set({ stockBarItems: response.items, stockBarRefreshFailed: false });
+      const current = get().stockBarItems;
+      set({
+        stockBarItems: JSON.stringify(current) === JSON.stringify(response.items) ? current : response.items,
+        stockBarRefreshFailed: false,
+      });
     } catch {
       if (requestSeq !== stockBarRequestSeq) {
         return;
