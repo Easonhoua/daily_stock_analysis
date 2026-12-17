@@ -15,6 +15,10 @@ from typing import Any, Dict, Iterable, List, Optional, Protocol, Sequence
 
 
 OVERALL_SENTINEL_CODE = "__overall__"
+CN_EXECUTION_VERSION = "cn-exec-v1"
+# Scenario assumptions, not a brokerage tariff. Version any changes to these rates.
+_FEE_PER_SIDE = 0.0005
+_SLIPPAGE_PER_SIDE = 0.0005
 
 
 class DailyBarLike(Protocol):
@@ -165,6 +169,8 @@ class BacktestEngine:
         stop_loss: Optional[float],
         take_profit: Optional[float],
         config: EvaluationConfig,
+        ideal_buy: Optional[float] = None,
+        secondary_buy: Optional[float] = None,
     ) -> Dict[str, Any]:
         """Evaluate one historical analysis against forward daily bars.
 
@@ -244,7 +250,7 @@ class BacktestEngine:
         else:
             simulated_return_pct = (simulated_exit_price - start_price) / start_price * 100
 
-        return {
+        result = {
             "analysis_date": analysis_date,
             "eval_window_days": eval_days,
             "engine_version": config.engine_version,
@@ -271,6 +277,82 @@ class BacktestEngine:
             "simulated_exit_reason": simulated_exit_reason,
             "simulated_return_pct": simulated_return_pct,
         }
+        if config.engine_version == CN_EXECUTION_VERSION:
+            cls._simulate_cn_entry(result, window_bars, ideal_buy, secondary_buy)
+        return result
+
+    @classmethod
+    def _simulate_cn_entry(cls, result, bars, ideal_buy, secondary_buy):
+        """Keep the signal-direction evaluation separate from a new position."""
+        result.update(
+            simulated_entry_price=None, simulated_exit_price=None, simulated_return_pct=None,
+            hit_stop_loss=None, hit_take_profit=None, first_hit="not_applicable",
+            first_hit_date=None, first_hit_trading_days=None,
+        )
+        if result["direction_expected"] != "up":
+            result.update(position_recommendation="cash", simulated_exit_reason="no_new_entry")
+            return
+
+        def positive(value):
+            return value is not None and math.isfinite(value) and value > 0
+
+        first = bars[0]
+        if not positive(getattr(first, "open", None)) or not positive(first.low) or not positive(first.high):
+            result.update(eval_status="insufficient_data", simulated_exit_reason="missing_ohlc")
+            return
+        # Skip a locked or suspended entry day. Never assume a queue fill.
+        if first.high <= first.low or not positive(getattr(first, "volume", None)):
+            result.update(simulated_exit_reason="entry_blocked")
+            return
+        levels = [p for p in (ideal_buy, secondary_buy) if positive(p)]
+        entry = first.open
+        if levels:
+            if first.low > max(levels) or first.high < min(levels):
+                result.update(simulated_exit_reason="entry_not_reached")
+                return
+            entry = min(max(entry, min(levels)), max(levels))
+        stop, take = result["stop_loss"], result["take_profit"]
+        if (positive(stop) and entry <= stop) or (positive(take) and entry >= take):
+            result.update(simulated_exit_reason="invalid_entry")
+            return
+        result.update(simulated_entry_price=entry, first_hit="neither",
+                      hit_stop_loss=False if positive(stop) else None,
+                      hit_take_profit=False if positive(take) else None,
+                      simulated_exit_reason="exit_unavailable")
+        # New positions cannot exit on the entry bar in this scenario.
+        for day, bar in enumerate(bars[1:], 2):
+            if not all(positive(p) for p in (getattr(bar, "open", None), bar.low, bar.high, bar.close)):
+                result.update(eval_status="insufficient_data", simulated_exit_reason="missing_ohlc")
+                return
+            if bar.high <= bar.low or not positive(getattr(bar, "volume", None)):
+                continue
+            stop_hit = positive(stop) and bar.low <= stop
+            take_hit = positive(take) and bar.high >= take
+            if stop_hit or take_hit:
+                # Opening gaps precede intraday touches. Otherwise take the
+                # conservative branch if both limits were crossed.
+                if take_hit and bar.open >= take:
+                    stop_hit = False
+                elif stop_hit and bar.open <= stop:
+                    take_hit = False
+                ambiguous = stop_hit and take_hit
+                reason = "stop_loss" if stop_hit else "take_profit"
+                price = min(bar.open, stop) if stop_hit else max(bar.open, take)
+                result.update(first_hit="ambiguous" if ambiguous else reason,
+                              first_hit_date=bar.date, first_hit_trading_days=day,
+                              hit_stop_loss=stop_hit if positive(stop) else None,
+                              hit_take_profit=take_hit if positive(take) else None)
+                if ambiguous:
+                    reason = "ambiguous_stop_loss"
+            elif day == len(bars):
+                price, reason = bar.close, "window_end"
+            else:
+                continue
+            cost = entry * (1 + _SLIPPAGE_PER_SIDE) * (1 + _FEE_PER_SIDE)
+            proceeds = price * (1 - _SLIPPAGE_PER_SIDE) * (1 - _FEE_PER_SIDE)
+            result.update(simulated_exit_price=price, simulated_exit_reason=reason,
+                          simulated_return_pct=(proceeds / cost - 1) * 100)
+            return
 
     @classmethod
     def evaluate_decision_signal(

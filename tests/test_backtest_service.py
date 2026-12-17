@@ -461,6 +461,31 @@ class BacktestServiceTestCase(unittest.TestCase):
                 0,
             )
 
+    def test_execution_version_keeps_old_results_and_checks_publication_date(self):
+        service = BacktestService(self.db)
+        options = dict(code="600519", eval_window_days=3, min_age_days=0)
+        service.run_backtest(**options)
+        with self.db.get_session() as session:
+            for bar in session.query(StockDaily).all():
+                bar.open = bar.low + 1
+                bar.volume = 1000
+            session.commit()
+        with patch.dict(os.environ, {"BACKTEST_ENGINE_VERSION": "cn-exec-v1"}), patch(
+            "src.services.backtest_service.get_trading_dates",
+            return_value=pd.date_range("2024-01-02", periods=3),
+        ) as calendar:
+            Config._instance = None
+            self.assertEqual(service.run_backtest(**options)["completed"], 1)
+            calendar.assert_called_once_with("cn", date(2024, 1, 2), date(2024, 1, 4))
+            with self.db.get_session() as session:
+                rows = session.query(BacktestResult).all()
+                self.assertEqual({r.engine_version: r.simulated_entry_price for r in rows},
+                                 {"v1": 100, "cn-exec-v1": 101})
+                session.query(AnalysisHistory).one().created_at = datetime(2024, 1, 2, 18)
+                session.commit()
+            calendar.return_value = pd.date_range("2024-01-03", periods=3)
+            self.assertEqual(service.run_backtest(force=True, **options)["insufficient"], 1)
+
     def test_force_semantics(self) -> None:
         service = BacktestService(self.db)
 

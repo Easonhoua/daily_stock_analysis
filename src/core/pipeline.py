@@ -687,6 +687,7 @@ class StockAnalysisPipeline:
                 market=market or "cn",
             )
             news_result_count: Optional[int] = None
+            news_search_failed = False
             self._emit_progress(46, f"{stock_name}：正在检索新闻与舆情")
             if self.search_service is not None and self.search_service.is_available:
                 logger.info(f"{stock_name}({code}) 开始多维度情报搜索...")
@@ -706,6 +707,7 @@ class StockAnalysisPipeline:
                 )
 
                 # 格式化情报报告
+                news_search_failed = not any(r.success for r in (intel_results or {}).values())
                 if intel_results:
                     news_context = self.search_service.format_intel_report(intel_results, stock_name)
                     total_results = sum(
@@ -754,6 +756,11 @@ class StockAnalysisPipeline:
                     if news_context
                     else persisted_intelligence_context
                 )
+
+            # 零命中的格式化报告仍有标题。按来源判断，评分和报告披露共用结果。
+            has_news_evidence = news_evidence_present(
+                news_result_count, social_evidence_context, persisted_intelligence_context,
+            )
 
             # Step 5: 获取分析上下文（技术面数据）
             self._emit_progress(58, f"{stock_name}：正在整理分析上下文")
@@ -815,6 +822,8 @@ class StockAnalysisPipeline:
                     fundamental_context=fundamental_context,
                     news_context=news_context,
                     news_result_count=news_result_count,
+                    has_news_evidence=has_news_evidence,
+                    news_search_failed=news_search_failed,
                     query_id=query_id,
                     portfolio_context=portfolio_context,
                 ),
@@ -853,14 +862,7 @@ class StockAnalysisPipeline:
                     # 交给展示层区分「未配置渠道」「检索零命中」和「正常命中」。
                     # 该值此前只进了诊断快照，报告层拿不到。
                     result.news_result_count = news_result_count
-                    # 三路来源逐个登记，不看拼好的 news_context 整段：
-                    # format_intel_report() 零命中时仍输出占位文本，整段永远非空，
-                    # 拿它判定会把「搜了但一条没拿到」误判成有证据。
-                    result.news_evidence_present = news_evidence_present(
-                        news_result_count,
-                        social_evidence_context,
-                        persisted_intelligence_context,
-                    )
+                    result.news_evidence_present = has_news_evidence
                 record_llm_run(
                     success=bool(result and getattr(result, "success", True)),
                     model=getattr(result, "model_used", None) if result else None,
@@ -3151,6 +3153,8 @@ class StockAnalysisPipeline:
         news_result_count: Optional[int],
         query_id: str,
         portfolio_context: Optional[Dict[str, Any]] = None,
+        has_news_evidence: Optional[bool] = None,
+        news_search_failed: bool = False,
     ) -> PipelineAnalysisArtifacts:
         return PipelineAnalysisArtifacts(
             code=code,
@@ -3165,6 +3169,8 @@ class StockAnalysisPipeline:
             fundamental_context=fundamental_context,
             news_context=news_context,
             news_result_count=news_result_count,
+            has_news_evidence=has_news_evidence,
+            news_search_failed=news_search_failed,
             metadata={
                 "query_id": query_id,
                 "trigger_source": self.query_source,

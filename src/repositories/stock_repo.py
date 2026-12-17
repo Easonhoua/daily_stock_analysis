@@ -138,6 +138,16 @@ class StockRepository:
             logger.error(f"获取分析上下文失败: {e}")
             return None
 
+    def get_session_prices(self, codes: List[str], dates: List[date]):
+        """Read just the price fields for a screening batch in one query."""
+        if not codes or not dates:
+            return []
+        with self.db.get_session() as session:
+            return session.execute(
+                select(StockDaily.code, StockDaily.date, StockDaily.close, StockDaily.high, StockDaily.low)
+                .where(StockDaily.code.in_(codes), StockDaily.date.in_(dates))
+            ).all()
+
     def get_start_daily(self, *, code: str, analysis_date: date) -> Optional[StockDaily]:
         """Return StockDaily for analysis_date (preferred) or nearest previous date."""
         with self.db.get_session() as session:

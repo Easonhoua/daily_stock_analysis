@@ -416,6 +416,35 @@ def test_news_block_treats_blank_as_missing_and_records_pack_metadata() -> None:
     assert available.metadata["news_result_count"] == 5
 
 
+@pytest.mark.parametrize("failed, score, reason", [
+    (False, 35, "news_no_results"),
+    (True, 25, "news_search_failed"),
+])
+def test_news_placeholder_is_not_evidence(failed, score, reason) -> None:
+    from src.search_service import SearchResponse, SearchService
+
+    response = SearchResponse(query="test", provider="test", success=not failed, results=[])
+    text = SearchService.format_intel_report(
+        SearchService.__new__(SearchService), {"latest_news": response}, "测试标的",
+    )
+    assert text.strip()
+    pack = AnalysisContextBuilder.build(_artifacts(
+        news_context=text, news_result_count=0, news_search_failed=failed,
+    ))
+    assert pack.data_quality.block_scores["news"] == score
+    assert pack.blocks["news"].items["content"].missing_reason == reason
+    assert pack.blocks["news"].items["content"].value is None
+
+
+def test_other_evidence_survives_empty_live_search() -> None:
+    pack = AnalysisContextBuilder.build(_artifacts(
+        news_context="local evidence", news_result_count=0,
+        has_news_evidence=True, news_search_failed=True,
+    ))
+    assert pack.blocks["news"].status == ContextFieldStatus.AVAILABLE
+    assert pack.metadata["news_result_count"] == 0
+
+
 def test_data_quality_scores_fixed_blocks_and_limits_auxiliary_missing() -> None:
     pack = AnalysisContextBuilder.build(_artifacts())
 

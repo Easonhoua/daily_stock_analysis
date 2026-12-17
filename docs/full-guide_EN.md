@@ -1492,10 +1492,10 @@ Set the following variables in `.env` (all optional, have defaults):
 
 | Variable | Default | Description |
 |----------|---------|-------------|
-| `BACKTEST_ENABLED` | `true` | Whether to auto-run backtest after daily analysis |
+| `BACKTEST_ENABLED` | `true` | Run backtests and evaluate up to 100 decision signals after daily analysis. Reuse completed outcomes and retry missing data. Starting the web server alone does not trigger this job. |
 | `BACKTEST_EVAL_WINDOW_DAYS` | `10` | Evaluation window (trading days) |
 | `BACKTEST_MIN_AGE_DAYS` | `14` | Only backtest records older than N days to avoid incomplete data |
-| `BACKTEST_ENGINE_VERSION` | `v1` | Engine version, used to distinguish results when logic is updated |
+| `BACKTEST_ENGINE_VERSION` | `v1` | Optional `cn-exec-v1` stores separate CN simulations. Only bullish signals attempt entry on the first session after both publication and the anchor date. Use the two buy levels as a band, a single level as a touch price, or the open when absent. Skip zero-volume and flat bars. No same-day exit. Opening gaps precede intraday hits, with stop first for ambiguous hits. Assume 0.05% each for fees and slippage per side. Unfilled or unclosed positions have null simulated returns. Requires Shanghai-local report dates and complete CN sessions. Direction metrics retain the original close-based convention. |
 | `BACKTEST_NEUTRAL_BAND_PCT` | `2.0` | Neutral band threshold (%), ±2% treated as range-bound |
 
 ### Auto-run

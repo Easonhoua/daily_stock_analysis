@@ -139,6 +139,10 @@ def build_decision_signal_payload_from_report(
     if market_structure_summary:
         metadata.update(market_structure_summary)
     metadata["holding_state"] = _extract_holding_state(portfolio_context)
+    quality = _extract_data_quality(context_snapshot, result)
+    dimensions = _research_dimensions(result, context_snapshot, quality, entry_low, entry_high, sniper_points)
+    if dimensions:
+        metadata["research_dimensions"] = dimensions
 
     payload: Dict[str, Any] = {
         "stock_code": raw_code,
@@ -167,7 +171,7 @@ def build_decision_signal_payload_from_report(
         "catalyst_summary": _catalyst_summary(dashboard),
         "watch_conditions": _watch_conditions(dashboard),
         "evidence": _evidence(result, sniper_points),
-        "data_quality_summary": _extract_data_quality(context_snapshot, result),
+        "data_quality_summary": quality,
         "metadata": metadata,
         "report_language": getattr(result, "report_language", None),
     }
@@ -444,6 +448,49 @@ def _extract_data_quality(context_snapshot: Optional[Mapping[str, Any]], result:
     if snapshot_quality:
         return snapshot_quality
     return _as_mapping(getattr(result, "analysis_context_pack_overview", None)).get("data_quality")
+
+
+def _research_dimensions(result, snapshot, quality, low, high, points):
+    """Keep measured quantities in their original units, separate from model sentiment."""
+    enhanced = _as_mapping(_as_mapping(snapshot).get("enhanced_context"))
+    trend = _as_mapping(enhanced.get("trend_analysis"))
+    fundamentals = _as_mapping(enhanced.get("fundamental_context"))
+    growth = _as_mapping(_as_mapping(fundamentals.get("growth")).get("data"))
+    structure = _as_mapping(getattr(result, "market_structure_context", None)
+                            or _as_mapping(snapshot).get("market_structure_context"))
+    theme = _as_mapping(_as_mapping(structure.get("stock_market_position")).get("primary_theme"))
+
+    def number(value):
+        return type(value) in (float, int) and math.isfinite(value)
+
+    dimensions = {}
+    for key, value in (
+        ("trend", trend.get("trend_strength")),
+        ("technical", trend.get("signal_score")),
+        ("quality", _as_mapping(quality).get("overall_score")),
+    ):
+        if number(value) and 0 <= value <= 100:
+            dimensions[key] = round(value, 1)
+    for key, value in (
+        ("roe_pct", growth.get("roe")),
+        ("volume_ratio", _as_mapping(enhanced.get("realtime")).get("volume_ratio")),
+        ("theme_pct", theme.get("change_pct")),
+    ):
+        if number(value):
+            dimensions[key] = round(value, 2)
+    price = getattr(result, "current_price", None)
+    stop, target = points.get("stop_loss"), points.get("take_profit")
+    if number(price) and price > 0:
+        if number(low) and number(high) and 0 < low <= high:
+            boundary = min(high, max(low, price))
+            dimensions["entry_gap_pct"] = round((price / boundary - 1) * 100, 2)
+            dimensions["in_range"] = low <= price <= high
+        if number(stop) and stop > 0:
+            dimensions["stop_distance_pct"] = round((price - stop) / price * 100, 2)
+            dimensions["stop_breached"] = price <= stop
+            if number(target) and stop < price < target:
+                dimensions["reward_risk"] = round((target - price) / (price - stop), 2)
+    return dimensions
 
 
 def _extract_holding_state(portfolio_context: Optional[Mapping[str, Any]]) -> str:

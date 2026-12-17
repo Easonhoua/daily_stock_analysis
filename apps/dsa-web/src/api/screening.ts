@@ -23,6 +23,15 @@ export type ScreeningStatus = {
 };
 
 export type ScreeningCandidate = {
+  resonance?: { score: number; strategies: string[]; total: number };
+  tracking?: Array<{
+    days?: number;
+    date?: string;
+    status: 'completed' | 'pending' | 'missing' | 'calendar_unavailable';
+    returnPct?: number;
+    maxGainPct?: number;
+    minReturnPct?: number;
+  }>;
   rank: number;
   code: string;
   name: string;
@@ -218,6 +227,7 @@ export type ScreeningHotspotsResponse = {
 };
 
 export type ScreeningScreenResponse = {
+  marketRegime?: { state?: string; breadth?: number; median?: number; sample?: number; selected?: string };
   enabled: boolean;
   candidates: ScreeningCandidate[];
   candidateCount: number;

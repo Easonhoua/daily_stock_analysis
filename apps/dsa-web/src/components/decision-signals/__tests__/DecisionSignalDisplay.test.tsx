@@ -48,6 +48,28 @@ function renderCard(onSelect?: (item: DecisionSignalItem) => void) {
 }
 
 describe('DecisionSignalCard', () => {
+  it('separates research, entry and holding risk without inventing missing metrics', () => {
+    window.localStorage.setItem('dsa.uiLanguage', 'zh');
+    const view = (state: string, action: DecisionSignalItem['action'], stop = false) => (
+      <UiLanguageProvider>
+        <DecisionSignalDetails item={{
+          ...signal, action, status: 'active',
+          metadata: { holding_state: state, research_dimensions: { trend: 72, in_range: true, stop_breached: stop } },
+        }} />
+      </UiLanguageProvider>
+    );
+    const { rerender } = render(view('empty', 'hold'));
+    expect(screen.getByText('仅观察（无持仓）')).toBeInTheDocument();
+    expect(screen.getByText('72/100')).toBeInTheDocument();
+    expect(screen.queryByText('净资产收益率')).not.toBeInTheDocument();
+    rerender(view('empty', 'buy'));
+    expect(screen.getByText('报告时已进入观察区间')).toBeInTheDocument();
+    rerender(view('holding', 'hold', true));
+    expect(screen.getByText('持仓风险复核')).toBeInTheDocument();
+    rerender(view('unknown', 'buy'));
+    expect(screen.getByText('持仓待确认')).toBeInTheDocument();
+  });
+
   it('uses a dedicated details button for interactive cards', () => {
     const onSelect = vi.fn();
     renderCard(onSelect);

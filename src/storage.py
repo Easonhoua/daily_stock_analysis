@@ -2817,6 +2817,15 @@ class DatabaseManager(metaclass=_DatabaseManagerMeta):
             ).scalars().all()
             return [self._screening_run_to_dict(row, include_result=False) for row in rows]
 
+    def latest_cn_screenings_since(self, since: datetime) -> List[Dict[str, Any]]:
+        """Fetch only the last completed run per strategy, including empty selections."""
+        with self.get_session() as session:
+            ids = select(func.max(ScreeningRun.id)).where(
+                ScreeningRun.market == "cn", ScreeningRun.created_at >= since,
+            ).group_by(ScreeningRun.strategy)
+            rows = session.scalars(select(ScreeningRun).where(ScreeningRun.id.in_(ids))).all()
+            return [self._screening_run_to_dict(row, include_result=True) for row in rows]
+
     def get_screening_run(self, run_id: str) -> Optional[Dict[str, Any]]:
         """Load a completed screening run by its stable run id."""
         normalized_run_id = str(run_id or "").strip()

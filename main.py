@@ -884,6 +884,15 @@ def _run_auto_backtest(config: Config) -> None:
     except Exception as exc:
         logger.warning(f"自动回测失败（已忽略）: {exc}")
 
+    # Signal evaluation has its own idempotent, retryable outcome store.
+    try:
+        from src.services.decision_signal_outcome_service import DecisionSignalOutcomeService
+
+        outcomes = DecisionSignalOutcomeService().run_outcomes(limit=100)
+        logger.info("决策信号评估完成，写入 %s 条", outcomes["evaluated"])
+    except Exception as exc:
+        logger.warning("决策信号评估失败（已忽略）: %s", exc)
+
 
 def _all_stock_targets_succeeded(
     stock_codes: Optional[List[str]],

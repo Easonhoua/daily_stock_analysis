@@ -75,6 +75,24 @@ def _result(**overrides) -> AnalysisResult:
     return result
 
 
+def test_research_dimensions_use_report_inputs_without_changing_action():
+    payload = build_decision_signal_payload_from_report(
+        _result(current_price=1700), query_source="api", trace_id="dimensions", report_type="simple",
+        profile_source=BUILD_PROFILE_SOURCE, portfolio_context={"quantity": 0},
+        context_snapshot={"enhanced_context": {
+            "trend_analysis": {"trend_strength": 75, "signal_score": 68},
+            "realtime": {"volume_ratio": float("nan")},
+        }},
+    )
+    dimensions = payload["metadata"]["research_dimensions"]
+    assert dimensions["trend"] == 75 and dimensions["technical"] == 68
+    assert dimensions["in_range"] and dimensions["entry_gap_pct"] == 0
+    assert dimensions["reward_risk"] == 1.5
+    assert "volume_ratio" not in dimensions and "roe_pct" not in dimensions
+    assert payload["metadata"]["holding_state"] == "empty"
+    assert payload["score"] == 82 and payload["action"] == "buy"
+
+
 def test_build_payload_rejects_invalid_profile_source() -> None:
     with pytest.raises(ValueError, match="profile_source"):
         build_decision_signal_payload_from_report(

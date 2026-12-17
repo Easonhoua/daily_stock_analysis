@@ -24,6 +24,59 @@ from src.storage import DatabaseManager
 
 
 class ScreeningHistoryTestCase(unittest.TestCase):
+    def test_resonance_uses_latest_run_per_strategy_and_discounts_duplicate_weights(self):
+        from src.services.screening_resonance import add_resonance
+
+        def run(strategy, factor):
+            return {"market": "cn", "strategy": strategy, "effective_factor_weights": {factor: 1},
+                    "candidates": [{"code": "600519"}]}
+
+        self.db.save_screening_run(dict(run("a", "value"), run_id="first"))
+        current = run("b", "value")
+        add_resonance(current, self.db)
+        self.assertEqual(current["candidates"][0]["resonance"]["score"], 0)
+        current = run("b", "momentum")
+        current["candidates"][0]["code"] = "600519.SH"
+        add_resonance(current, self.db)
+        self.assertEqual(current["candidates"][0]["resonance"]["score"], 100)
+        self.db.save_screening_run(dict(run("a", "value"), run_id="second", candidates=[]))
+        add_resonance(current, self.db)
+        self.assertEqual(current["candidates"][0]["resonance"]["strategies"], ["b"])
+
+    def test_history_returns_session_performance_without_changing_run(self) -> None:
+        from src.storage import ScreeningRun, StockDaily
+        from src.core.trading_calendar import get_market_now
+
+        self.db.save_screening_run({
+            "run_id": "tracking", "market": "cn", "strategy": "dual_low",
+            "candidates": [{"code": "600519", "price": 100}],
+        })
+        with self.db.get_session() as session:
+            # Sunday UTC is Monday in Shanghai. Monday's close cannot count as day one.
+            session.query(ScreeningRun).one().created_at = datetime(2025, 3, 2, 17)
+            for day in (3, 4, 6):
+                session.add(StockDaily(code="600519", date=datetime(2025, 3, day).date(),
+                                       high=105, low=97, close=102))
+            session.commit()
+
+        def market_now(market, when=None):
+            return get_market_now(market, when or datetime(2025, 3, 7, 11))
+
+        with patch("src.services.screening_tracking.get_market_now", side_effect=market_now), patch(
+            "src.services.screening_tracking.get_trading_dates",
+            return_value=pd.date_range("2025-03-04", "2025-03-06"),
+        ) as calendar:
+            view = ScreeningService(self.config, self.db).history_detail("tracking")
+        calendar.assert_called_once_with("cn", datetime(2025, 3, 4).date(), datetime(2025, 3, 6).date())
+        windows = view["result"]["candidates"][0]["tracking"]
+        self.assertEqual([row["days"] for row in windows], [1, 3, 5, 10, 20])
+        self.assertEqual(windows[0]["return_pct"], 2)
+        self.assertEqual(windows[0]["min_return_pct"], -3)
+        self.assertEqual(windows[0]["max_gain_pct"], 5)
+        self.assertEqual(windows[1]["status"], "missing")
+        self.assertEqual(windows[2]["status"], "pending")
+        self.assertNotIn("tracking", self.db.get_screening_run("tracking")["result"]["candidates"][0])
+
     def setUp(self) -> None:
         DatabaseManager.reset_instance()
         self.db = DatabaseManager(db_url="sqlite:///:memory:")

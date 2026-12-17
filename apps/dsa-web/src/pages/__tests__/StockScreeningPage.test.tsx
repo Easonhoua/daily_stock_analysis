@@ -1071,10 +1071,11 @@ describe('StockScreeningPage', () => {
       '双低',
       '超跌',
       '缩量回踩',
+      '市场自适应（A 股）',
       '自定义策略…',
     ]);
 
-    ['balanced_alpha', 'capital_heat', 'oversold_reversal', 'shrink_pullback'].forEach((id) => {
+    ['adaptive_cn', 'balanced_alpha', 'capital_heat', 'oversold_reversal', 'shrink_pullback'].forEach((id) => {
       fireEvent.change(strategySelect, { target: { value: id } });
       expect(strategySelect.value).toBe(id);
     });
@@ -1401,6 +1402,12 @@ describe('StockScreeningPage', () => {
         enabled: true,
         candidates: [
           {
+            resonance: { score: 42, strategies: ['capital_heat', 'dual_low'], total: 3 },
+            tracking: [
+              { days: 1, status: 'completed', returnPct: 2.35 },
+              { days: 3, status: 'missing' },
+              { days: 5, status: 'pending' },
+            ],
             rank: 1,
             code: '00700',
             name: '腾讯控股',
@@ -1426,6 +1433,12 @@ describe('StockScreeningPage', () => {
     // 结果区上下文同步为该历史 run 的策略与市场
     expect(await screen.findByText(/自定义策略 \(capital_heat\) · A 股/)).toBeInTheDocument();
     expect(getRun).toHaveBeenCalledWith('run-1');
+    const expand = screen.queryByRole('button', { name: '展开查看' });
+    if (expand) fireEvent.click(expand);
+    expect(screen.getByText('2.35%')).toBeInTheDocument();
+    expect(screen.getByText('共振 42 · 2/3')).toBeInTheDocument();
+    expect(screen.getByText('日线不足')).toBeInTheDocument();
+    expect(screen.getByText('待到期')).toBeInTheDocument();
   });
 
   it('ignores stale history-detail responses when switching runs quickly', async () => {

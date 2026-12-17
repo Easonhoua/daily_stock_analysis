@@ -766,21 +766,20 @@ class NewsEvidenceSourcesTestCase(unittest.TestCase):
         src = (Path(__file__).resolve().parents[1] / "src" / "core" / "pipeline.py").read_text(
             encoding="utf-8"
         )
-        code_only = "\n".join(
-            line for line in src.splitlines() if not line.strip().startswith("#")
-        )
+        import ast
 
-        calls = code_only.count("result.news_evidence_present = news_evidence_present(")
-        self.assertEqual(2, calls, "普通路径与 Agent 路径各要有一次登记")
-
-        # 三路来源都要出现在登记参数里
-        self.assertIn("social_evidence_context", code_only)
-        self.assertIn("persisted_intelligence_context", code_only)
-
-        # 整段 news_context 不许再被交给判定函数
-        self.assertNotIn("news_evidence_present(\n                        news_context", code_only)
-        self.assertNotIn("news_evidence_present(news_context", code_only)
-        self.assertNotIn('news_evidence_present(\n                    initial_context.get("news_context")', code_only)
+        calls = [
+            tuple(ast.unparse(arg) for arg in node.args)
+            for node in ast.walk(ast.parse(src))
+            if isinstance(node, ast.Call) and isinstance(node.func, ast.Name)
+            and node.func.id == "news_evidence_present"
+        ]
+        self.assertCountEqual(calls, [
+            ("news_result_count", "social_evidence_context", "persisted_intelligence_context"),
+            ("result.news_result_count", "social_evidence_context", "persisted_intelligence_context"),
+        ])
+        self.assertIn("result.news_evidence_present = has_news_evidence", src)
+        self.assertIn("has_news_evidence=has_news_evidence", src)
 
 
 if __name__ == "__main__":

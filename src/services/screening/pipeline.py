@@ -49,6 +49,24 @@ from src.services.screening.strategy import load_all_strategies
 logger = logging.getLogger(__name__)
 
 
+def _market_regime(snapshot: pd.DataFrame) -> dict:
+    if snapshot.attrs.get("stale") or snapshot.attrs.get("fallback_used") or "change_pct" not in snapshot:
+        return {"state": "unknown"}
+    changes = pd.to_numeric(snapshot["change_pct"], errors="coerce").dropna()
+    changes = changes[changes.abs() <= 100]
+    if len(changes) < max(100, len(snapshot) * 0.8):
+        return {"state": "unknown"}
+    breadth = float((changes > 0).mean())
+    median = float(changes.median())
+    state = "neutral"
+    if breadth >= 0.65 and median >= 0.5:
+        state = "strong"
+    elif breadth <= 0.35 and median <= -0.5:
+        state = "weak"
+    return {"state": state, "breadth": round(breadth * 100, 1), "median": round(median, 2),
+            "sample": len(changes)}
+
+
 def screen(
     strategy: str,
     *,
@@ -121,6 +139,11 @@ def screen(
 
     # 1. Load strategy
     strategies = load_all_strategies(config.strategies_dir)
+    adaptive = strategy == "adaptive_cn"
+    if adaptive:
+        if market != "cn":
+            raise ValueError("adaptive_cn is only available for A shares")
+        strategy = "balanced_alpha"
     if strategy not in strategies:
         available = ", ".join(strategies.keys()) or "(none)"
         raise ValueError(f"Strategy '{strategy}' not found. Available: {available}")
@@ -164,6 +187,22 @@ def screen(
     # Apply to live, fresh and fallback snapshots before any per-stock work.
     if restrict_boards:
         snapshot_df = snapshot_df.loc[~snapshot_df["code"].map(is_star_or_bse)].copy()
+    regime = _market_regime(snapshot_df) if market == "cn" else {}
+    if adaptive:
+        target = {"strong": "momentum_quality", "weak": "blue_chip_income"}.get(regime["state"])
+        if target:
+            candidate = strategies.get(target)
+            if (candidate and market in candidate.screening.market_scope
+                    and not requires_daily_features(candidate.screening.hard_filters)
+                    and all(col in snapshot_df and snapshot_df[col].notna().any()
+                            for col in _required_snapshot_columns(candidate.screening.hard_filters))):
+                strategy, strat, screening = target, candidate, candidate.screening
+                snapshot_filters = screening.hard_filters
+                output_count = max_output or screening.max_output
+                daily_needed = False
+            else:
+                degradation.append(f"Adaptive strategy {target} unavailable; using balanced_alpha")
+        regime.update(adaptive=True, selected=strategy)
     effective_industry_map_files = (
         list(industry_map_files)
         if industry_map_files is not None
@@ -220,6 +259,7 @@ def screen(
     if df.empty:
         return ScreenResult(
             strategy=strategy,
+            market_regime=regime,
             market=market,
             snapshot_count=snapshot_count,
             after_filter_count=0,
@@ -318,6 +358,7 @@ def screen(
     if df.empty:
         return ScreenResult(
             strategy=strategy,
+            market_regime=regime,
             market=market,
             strategy_version=strat.version,
             strategy_category=strat.category,
@@ -541,6 +582,7 @@ def screen(
 
     return ScreenResult(
         strategy=strategy,
+        market_regime=regime,
         market=market,
         strategy_version=strat.version,
         strategy_category=strat.category,

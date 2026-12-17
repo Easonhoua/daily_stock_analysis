@@ -614,7 +614,9 @@ class MainPortfolioTest(unittest.TestCase):
         ), patch(
             "src.services.backtest_service.BacktestService",
             return_value=backtest_service,
-        ) as backtest_class, patch.object(
+        ) as backtest_class, patch(
+            "src.services.decision_signal_outcome_service.DecisionSignalOutcomeService",
+        ) as outcome_class, patch.object(
             builtins,
             "__import__",
             side_effect=reject_pipeline_import,
@@ -623,6 +625,7 @@ class MainPortfolioTest(unittest.TestCase):
 
         self.assertTrue(result)
         backtest_class.assert_called_once_with()
+        outcome_class.return_value.run_outcomes.assert_called_once_with(limit=100)
         backtest_service.run_backtest.assert_called_once_with(
             force=False,
             eval_window_days=10,

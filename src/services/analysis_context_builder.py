@@ -72,6 +72,8 @@ class PipelineAnalysisArtifacts:
     news_result_count: Optional[int]
     metadata: Dict[str, Any]
     portfolio_context: Optional[Dict[str, Any]] = None
+    has_news_evidence: Optional[bool] = None
+    news_search_failed: bool = False
 
 
 class AnalysisContextBuilder:
@@ -425,13 +427,24 @@ def _build_news_block(artifacts: PipelineAnalysisArtifacts) -> AnalysisContextBl
     if artifacts.news_result_count is not None:
         metadata["news_result_count"] = artifacts.news_result_count
 
-    if not content:
+    has_evidence = artifacts.has_news_evidence
+    if has_evidence is None:
+        # Agent prefetch and legacy callers may have text but no search count.
+        has_evidence = artifacts.news_result_count != 0
+    if not content or not has_evidence:
+        status = ContextFieldStatus.MISSING
+        reason = "news_context_missing"
+        if artifacts.news_search_failed:
+            status = ContextFieldStatus.FETCH_FAILED
+            reason = "news_search_failed"
+        elif artifacts.news_result_count == 0:
+            reason = "news_no_results"
         return AnalysisContextBlock(
-            status=ContextFieldStatus.MISSING,
+            status=status,
             items={
                 "content": AnalysisContextItem(
-                    status=ContextFieldStatus.MISSING,
-                    missing_reason="news_context_missing",
+                    status=status,
+                    missing_reason=reason,
                 )
             },
             metadata=metadata,

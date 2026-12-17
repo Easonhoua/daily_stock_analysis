@@ -28,6 +28,7 @@ from typing import Any, Callable, Dict, Iterator, List, Optional, Tuple
 from urllib.parse import urlparse
 
 from fastapi import HTTPException
+from sqlalchemy.exc import SQLAlchemyError
 from pydantic import BaseModel, Field
 
 from src.config import Config, get_configured_llm_models, normalize_llm_channel_api_surface
@@ -966,6 +967,14 @@ class ScreeningService:
                 if len(visible) != len(candidates):
                     result = {**result, "candidates": visible, "candidate_count": len(visible)}
                     run = {**run, "result": result, "candidate_count": len(visible)}
+        if run.get("market") == "cn" and isinstance(result, dict) and run.get("created_at"):
+            from src.repositories.stock_repo import StockRepository
+            from src.services.screening_tracking import track_candidates
+
+            candidates = result.get("candidates")
+            if candidates and all(isinstance(item, dict) for item in candidates):
+                tracked = track_candidates(candidates, run["created_at"], StockRepository(db_manager))
+                run = {**run, "result": {**result, "candidates": tracked}}
         return {"enabled": True, **run}
 
     def source_history(self, *, limit: int = 100) -> Dict[str, Any]:
@@ -1306,6 +1315,7 @@ class ScreeningService:
             "candidate_count": len(selected),
             "run_id": raw_data.get("run_id") or uuid.uuid4().hex,
             "strategy": raw_data.get("strategy") or strategy,
+            "market_regime": raw_data.get("market_regime") or {},
             "strategy_version": raw_data.get("strategy_version") or "",
             "strategy_category": raw_data.get("strategy_category") or "",
             "effective_factor_weights": _valid_nonnegative_factor_weights(raw_data.get("effective_factor_weights")),
@@ -1341,6 +1351,14 @@ class ScreeningService:
             "result_variant_rotated_slots": raw_data.get("result_variant_rotated_slots") or 0,
         }
         if self.db_manager is not None:
+            if market == "cn" and selected:
+                from src.services.screening_resonance import add_resonance
+
+                try:
+                    add_resonance(response, self.db_manager)
+                except (ValueError, TypeError, AttributeError, SQLAlchemyError) as exc:
+                    logger.warning("选股历史格式异常，跳过共振评分: %s", exc)
+                    response["warnings"].append("共振评分不可用")
             self.db_manager.save_screening_run(response)
         return response
 

@@ -144,6 +144,24 @@ def test_screening_config_reads_snapshot_cache_ttl() -> None:
     assert config.snapshot_cache_ttl_seconds == 120.0
 
 
+def test_adaptive_screening_switches_only_with_reliable_breadth(monkeypatch):
+    frame = pd.DataFrame({
+        "code": [str(600000 + i) for i in range(120)], "name": "A", "price": 20,
+        "amount": 3e8, "total_mv": 5e10, "pe_ratio": 15, "pb_ratio": 2,
+        "turnover_rate": 2, "volume_ratio": 1, "change_pct": 1.0,
+    })
+    monkeypatch.setattr(screening_pipeline, "fetch_snapshot_with_fallback", lambda *a, **kw: frame.copy())
+    for change, stale, expected in [(1, False, "momentum_quality"), (-1, False, "blue_chip_income"),
+                                    (0, False, "balanced_alpha"), (1, True, "balanced_alpha")]:
+        frame["change_pct"] = change
+        frame.attrs["stale"] = stale
+        result = screening_pipeline.screen("adaptive_cn", config=ScreeningRuntimeConfig(), use_llm=False)
+        assert result.strategy == result.market_regime["selected"] == expected
+        assert result.market_regime["adaptive"]
+        if stale:
+            assert result.market_regime["state"] == "unknown"
+
+
 def test_board_exclusion_before_scoring_on_cached_snapshots(tmp_path, monkeypatch) -> None:
     path = tmp_path / "snapshot.json"
     codes = ["sh688001", "689009.SH", "920001.BJ", "bj430047", 830001, "870001", "880001", "300750", "600519"]

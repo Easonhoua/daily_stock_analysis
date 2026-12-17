@@ -6,7 +6,7 @@ import unittest
 from dataclasses import dataclass
 from datetime import date, timedelta
 
-from src.core.backtest_engine import BacktestEngine, EvaluationConfig
+from src.core.backtest_engine import CN_EXECUTION_VERSION, BacktestEngine, EvaluationConfig
 
 
 @dataclass
@@ -15,9 +15,39 @@ class Bar:
     high: float
     low: float
     close: float
+    open: float = 100
+    volume: float = 1000
 
 
 class BacktestEngineTestCase(unittest.TestCase):
+    def test_cn_execution_respects_entry_day_and_gap_stop(self):
+        bars = [
+            Bar(date(2025, 3, 4), high=114, low=94, close=100, open=103),
+            Bar(date(2025, 3, 5), high=111, low=89, close=96, open=90),
+        ]
+        options = dict(
+            operation_advice="买入", analysis_date=date(2025, 3, 3), start_price=99,
+            forward_bars=bars, stop_loss=95, take_profit=110, ideal_buy=101, secondary_buy=98,
+            config=EvaluationConfig(eval_window_days=2, engine_version=CN_EXECUTION_VERSION),
+        )
+        result = BacktestEngine.evaluate_single(**options)
+        self.assertEqual(result["simulated_entry_price"], 101)
+        self.assertEqual(result["first_hit_trading_days"], 2)
+        self.assertEqual(result["first_hit"], "stop_loss")
+        self.assertEqual(result["simulated_exit_price"], 90)
+        self.assertLess(result["simulated_return_pct"], (90 / 101 - 1) * 100)
+        bars[1].open = 100
+        self.assertEqual(BacktestEngine.evaluate_single(**options)["first_hit"], "ambiguous")
+        bars[1].volume = 0
+        self.assertIsNone(BacktestEngine.evaluate_single(**options)["simulated_return_pct"])
+        bars[0].low = 102
+        bars[0].close = 103
+        self.assertEqual(BacktestEngine.evaluate_single(**options)["simulated_exit_reason"], "entry_not_reached")
+        bars[0].volume = 0
+        self.assertEqual(BacktestEngine.evaluate_single(**options)["simulated_exit_reason"], "entry_blocked")
+        options["operation_advice"] = "持有观察"
+        self.assertEqual(BacktestEngine.evaluate_single(**options)["simulated_exit_reason"], "no_new_entry")
+
     def _bars(self, start: date, closes, highs=None, lows=None):
         highs = highs or closes
         lows = lows or closes

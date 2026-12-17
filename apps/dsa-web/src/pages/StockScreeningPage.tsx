@@ -952,7 +952,14 @@ const StockScreeningPage: React.FC = () => {
   const [taskMessage, setTaskMessage] = useScreeningMessage(language, (language) => restoredTask?.taskId ? SCREENING_TEXT[language].restoringTask : '');
 
   const copy = SCREENING_TEXT[language];
-  const selectedStrategy = useMemo(() => strategies.find((item) => item.id === strategy), [strategies, strategy]);
+  const strategyOptions: ScreeningStrategy[] = market === 'cn' && strategies.some((s) => s.id === 'balanced_alpha')
+    ? [...strategies, {
+      id: 'adaptive_cn',
+      name: language === 'en' ? 'Adaptive (A shares)' : '市场自适应（A 股）',
+      description: language === 'en' ? 'Switch by breadth and median return' : '按上涨占比和涨跌幅中位数切换动量质量、均衡多因子或蓝筹红利',
+    }] : strategies;
+  const selectedStrategy = strategyOptions.find((item) => item.id === strategy);
+  const regime = screenMeta?.marketRegime;
   const selectedStrategyTitle = selectedStrategy?.name || selectedStrategy?.title || copy.customStrategy;
   const selectedStrategyTag = formatStrategyCategory(language,
     selectedStrategy?.category || selectedStrategy?.tag || selectedStrategy?.tags?.[0],
@@ -1484,6 +1491,7 @@ const StockScreeningPage: React.FC = () => {
   const handleMarketChange = (nextMarket: string) => {
     if (nextMarket !== market) {
       clearScreeningResults();
+      if (strategy === 'adaptive_cn') setStrategy('balanced_alpha');
     }
     setMarket(nextMarket);
   };
@@ -1867,7 +1875,7 @@ const StockScreeningPage: React.FC = () => {
               disabled={loading || loadingStrategies}
               placeholder=""
               options={[
-                ...strategies.map((item) => ({
+                ...strategyOptions.map((item) => ({
                   value: item.id,
                   label: item.name || item.title || item.id,
                 })),
@@ -1943,6 +1951,15 @@ const StockScreeningPage: React.FC = () => {
             </div>
           </div>
 
+          {regime?.state && (
+            <p className="mt-3 flex flex-wrap gap-3 text-xs text-secondary-text">
+              <span>{language === 'en' ? 'Market breadth' : '市场环境'} · {language === 'en' ? regime.state
+                : ({ strong: '偏强', neutral: '中性', weak: '偏弱' } as Record<string, string>)[regime.state] ?? '数据不足'}</span>
+              {regime.breadth != null && <span>{language === 'en' ? 'Advancing' : '上涨占比'} {regime.breadth}%</span>}
+              {regime.median != null && <span>{language === 'en' ? 'Median' : '涨跌幅中位数'} {regime.median}%</span>}
+              {regime.selected && <span>{language === 'en' ? 'Applied' : '实际策略'} · {formatHistoryStrategyName(language, regime.selected, strategies)}</span>}
+            </p>
+          )}
           <details className="mt-3 border-t border-border/70 pt-3 text-xs text-secondary-text">
             <summary className="w-fit cursor-pointer font-medium text-secondary-text">{copy.runDetails}</summary>
             <div className="mt-2 grid gap-1">
@@ -2031,7 +2048,15 @@ const StockScreeningPage: React.FC = () => {
                         <td className="px-4 py-3 text-secondary-text">{item.industry || '-'}</td>
                         <td className="px-4 py-3 text-secondary-text">{formatNumber(item.price)}</td>
                         <td className="px-4 py-3 text-secondary-text">{formatNumber(item.changePct)}%</td>
-                        <td className="px-4 py-3 font-bold text-cyan">{formatScore(item.score)}</td>
+                        <td className="px-4 py-3 font-bold text-cyan">
+                          {formatScore(item.score)}
+                          {item.resonance && (
+                            <p className="mt-1 whitespace-nowrap text-xs font-normal text-secondary-text"
+                              title={item.resonance.strategies.map((id) => formatHistoryStrategyName(language, id, strategies)).join(' / ')}>
+                              {language === 'en' ? 'Overlap' : '共振'} {item.resonance.score} · {item.resonance.strategies.length}/{item.resonance.total}
+                            </p>
+                          )}
+                        </td>
                         <td className="px-4 py-3 text-secondary-text">{factorRanking ? copy.factorRanking : formatScore(item.llmScore)}</td>
                         <td className="px-4 py-3">
                           <span className={`rounded-lg px-2.5 py-1 text-xs font-semibold ${getRiskClassName(item.riskLevel)}`}>
@@ -2051,6 +2076,29 @@ const StockScreeningPage: React.FC = () => {
                       {expanded ? (
                         <tr className="border-t border-border bg-surface/45">
                           <td colSpan={10} className="px-4 py-4">
+                            {item.tracking?.length ? (
+                              <section className="mb-4 rounded-xl border border-border p-3 text-xs">
+                                <h4 className="font-semibold text-foreground">
+                                  {language === 'en' ? 'Close vs. selection price · no trade assumed' : '收盘价相对入选价的涨跌幅（未模拟交易）'}
+                                </h4>
+                                <div className="mt-2 flex flex-wrap gap-4 text-secondary-text">
+                                  {item.tracking.map((row) => (
+                                    <div key={row.days ?? row.status} className="space-y-1">
+                                      {row.days && <p>{row.days}{language === 'en' ? ' sessions' : ' 个交易日'} {row.date}</p>}
+                                      <p className="font-mono text-foreground">
+                                        {row.returnPct != null ? `${row.returnPct.toFixed(2)}%`
+                                          : row.status === 'pending' ? (language === 'en' ? 'Pending' : '待到期')
+                                          : row.status === 'calendar_unavailable' ? (language === 'en' ? 'Calendar unavailable' : '交易日历不可用')
+                                          : (language === 'en' ? 'Missing bars' : '日线不足')}
+                                      </p>
+                                      {row.maxGainPct != null && row.minReturnPct != null && (
+                                        <p>{language === 'en' ? 'Range' : '区间'} {row.minReturnPct}% ~ {row.maxGainPct}%</p>
+                                      )}
+                                    </div>
+                                  ))}
+                                </div>
+                              </section>
+                            ) : null}
                             <div className="grid gap-4 lg:grid-cols-[1.1fr_1fr]">
                               <div className="space-y-3">
                                 <div className="grid gap-3 md:grid-cols-2">

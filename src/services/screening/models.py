@@ -236,6 +236,7 @@ class ScreenResult:
     result_variant_rotated_slots: int = 0
     saved_path: str = ""
     created_at: str = field(default_factory=lambda: datetime.now().isoformat())
+    market_regime: dict = field(default_factory=dict)
 
 
 @dataclass

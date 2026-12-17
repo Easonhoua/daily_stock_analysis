@@ -443,6 +443,46 @@ def test_search_injection_stays_in_data_through_ranking_retries_and_fallback(tra
                 assert evidence["items"][0][field] == " ".join(attack.split())
 
 
+def test_large_pool_uses_compact_schema_and_recovers_from_token_limit(caplog) -> None:
+    candidates = [
+        Pick(rank=i, code=f"{i:06d}", name="Stock", screen_score=60, final_score=60)
+        for i in range(1, 31)
+    ]
+    calls = []
+
+    def completion(**kwargs):
+        calls.append(kwargs)
+        if len(calls) == 1:
+            response = _response("")
+            response.choices[0].finish_reason = "length"
+            return response
+        return _response(json.dumps({"ranked": [
+            {"code": pick.code, "llm_score": i} for i, pick in enumerate(candidates)
+        ]}))
+
+    with patch.dict(sys.modules, {"litellm": SimpleNamespace(completion=completion)}):
+        result = rank_candidates_with_metadata(
+            candidates, "", "test-key", "openai/test-model", max_retries=1, max_tokens=2048,
+        )
+
+    assert result.ranked and result.coverage == 1 and result.picks[0].code == "000030"
+    assert "finish_reason=length" in caplog.text
+    first, retry = [call["messages"][1]["content"].split("## 输出要求") for call in calls]
+    assert first[0] == retry[0]
+    assert '"reason"' in first[1] and '"invalidators"' not in first[1]
+    assert '"reason"' not in retry[1] and '"llm_score"' in retry[1]
+    assert all(call["max_tokens"] == 2048 for call in calls)
+
+
+def test_empty_output_cannot_pass_zero_threshold() -> None:
+    candidate = Pick(rank=1, code="000001", name="Stock", screen_score=90, final_score=90)
+    with patch("src.services.screening.ranker._call_llm", return_value=""):
+        result = rank_candidates_with_metadata(
+            [candidate], "", "test-key", "openai/test-model", min_coverage=0, max_retries=0,
+        )
+    assert not result.ranked and result.failure_reason == "invalid_response"
+
+
 def test_ranking_coverage_retry_respects_total_message_budget() -> None:
     calls = []
     candidate = Pick(rank=1, code="000001", name="Stock", screen_score=90, final_score=90)

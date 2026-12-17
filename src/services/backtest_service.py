@@ -12,7 +12,8 @@ from sqlalchemy import and_, select
 
 from data_provider.base import canonical_stock_code, normalize_stock_code
 from src.config import get_config
-from src.core.backtest_engine import OVERALL_SENTINEL_CODE, BacktestEngine, EvaluationConfig
+from src.core.backtest_engine import CN_EXECUTION_VERSION, OVERALL_SENTINEL_CODE, BacktestEngine, EvaluationConfig
+from src.core.trading_calendar import get_trading_dates
 from src.market_phase_summary import (
     extract_market_phase_summary,
     normalize_analysis_phase_bucket,
@@ -168,6 +169,26 @@ class BacktestService:
                         eval_window_days=int(eval_window_days),
                     )
 
+                execution_params = {}
+                if engine_version == CN_EXECUTION_VERSION and daily_window is not None:
+                    # A legacy daily anchor may precede publication by several
+                    # sessions. Never simulate trades before the report existed.
+                    published = getattr(analysis, "created_at", None)
+                    anchor = daily_window.start_bar.date
+                    if not daily_identity or daily_identity.market != "cn" or not published:
+                        daily_window = None
+                    else:
+                        first_date = max(published.date(), anchor) + timedelta(days=1)
+                        bars = daily_window.forward_bars[:eval_window_days]
+                        # Query only observed dates. A future buffer can cross
+                        # the exchange calendar's published year boundary.
+                        sessions = (
+                            get_trading_dates("cn", first_date, bars[-1].date)
+                            if len(bars) == eval_window_days and bars[-1].date >= first_date else None
+                        )
+                        if sessions is None or list(sessions.date) != [b.date for b in bars]:
+                            daily_window = None
+                    execution_params = {"ideal_buy": analysis.ideal_buy, "secondary_buy": analysis.secondary_buy}
                 if daily_window is None:
                     insufficient += 1
                     results_to_save.append(
@@ -192,6 +213,7 @@ class BacktestService:
                     stop_loss=analysis.stop_loss,
                     take_profit=analysis.take_profit,
                     config=eval_config,
+                    **execution_params,
                 )
 
                 status = evaluation.get("eval_status")

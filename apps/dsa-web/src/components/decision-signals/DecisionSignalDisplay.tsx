@@ -120,6 +120,69 @@ function asJsonViewerData(value: unknown): Record<string, unknown> | unknown[] |
   return null;
 }
 
+function signalRecord(value: unknown): Record<string, unknown> {
+  return value && !Array.isArray(value) && typeof value === 'object' ? value as Record<string, unknown> : {};
+}
+
+function signalStage(item: DecisionSignalItem, language: UiLanguage) {
+  const meta = signalRecord(item.metadata);
+  const metrics = signalRecord(meta.research_dimensions);
+  const en = language === 'en';
+  if (item.status !== 'active') return en ? 'Historical signal' : '历史信号';
+  if (meta.holding_state === 'holding') {
+    return metrics.stop_breached === true || ['sell', 'reduce', 'avoid'].includes(item.action)
+      ? (en ? 'Review position risk' : '持仓风险复核')
+      : (en ? 'Position monitoring' : '持仓跟踪');
+  }
+  if (meta.holding_state !== 'empty') return en ? 'Position unknown' : '持仓待确认';
+  if (metrics.stop_breached === true || ['avoid', 'sell', 'reduce'].includes(item.action)) {
+    return en ? 'Review risk' : '风险复核';
+  }
+  if (item.action === 'hold') return en ? 'Watchlist only' : '仅观察（无持仓）';
+  if (metrics.in_range === true) return en ? 'In entry range at report time' : '报告时已进入观察区间';
+  if (metrics.in_range === false) return en ? 'Waiting for entry range' : '等待进入观察区间';
+  return en ? 'Research candidate' : '候选研究';
+}
+
+const dimensions = [
+  ['trend', '趋势强度', 'Trend', '/100'],
+  ['technical', '技术评分', 'Technical', '/100'],
+  ['quality', '数据质量', 'Data quality', '/100'],
+  ['roe_pct', '净资产收益率', 'ROE', '%'],
+  ['volume_ratio', '量比', 'Volume ratio', '×'],
+  ['theme_pct', '主题涨跌', 'Theme change', '%'],
+  ['entry_gap_pct', '偏离观察区间', 'Entry range gap', '%'],
+  ['stop_distance_pct', '距止损位', 'Stop distance', '%'],
+  ['reward_risk', '潜在收益风险比', 'Reward / risk', '×'],
+] as const;
+
+function SignalResearch({ item, language }: { item: DecisionSignalItem; language: UiLanguage }) {
+  const meta = signalRecord(item.metadata);
+  const metrics = signalRecord(meta.research_dimensions);
+  const en = language === 'en';
+  const values = dimensions.filter(([key]) => Number.isFinite(metrics[key]));
+  if (!values.length && !meta.holding_state) return null;
+  return (
+    <section className="space-y-3 rounded-xl border border-border bg-surface/50 p-4">
+      <h4 className="text-sm font-semibold text-foreground">{signalStage(item, language)}</h4>
+      {values.length > 0 && (
+        <dl className="grid grid-cols-2 gap-3 sm:grid-cols-3">
+          {values.map(([key, zh, english, unit]) => (
+            <div key={key}>
+              <dt className="text-xs text-secondary-text">{en ? english : zh}</dt>
+              <dd className="mt-1 font-mono text-sm text-foreground">{String(metrics[key])}{unit}</dd>
+            </div>
+          ))}
+        </dl>
+      )}
+      <p className="text-xs text-secondary-text">
+        {en ? 'Report snapshot only. Check the current position, price and invalidation conditions.'
+          : '以上为生成报告时的快照。请核对当前持仓、价格和失效条件，进入区间不代表已成交。'}
+      </p>
+    </section>
+  );
+}
+
 function getActionLabel(item: DecisionSignalItem, t: (key: UiTextKey) => string): string {
   return getDecisionActionLabel(
     item.action,
@@ -229,6 +292,7 @@ export const DecisionSignalCard: React.FC<DecisionSignalCardProps> = ({ item, on
         <div className="min-w-0">
           <div className="flex flex-wrap items-center gap-2">
             <Badge variant={getActionVariant(item)}>{actionLabel}</Badge>
+            {item.sourceType === 'analysis' && <Badge variant="info">{signalStage(item, language)}</Badge>}
             <Badge variant={STATUS_VARIANTS[item.status]}>{t(STATUS_LABEL_KEYS[item.status])}</Badge>
             <Badge variant="info">{t('decisionSignals.profile')}: {profileLabel}</Badge>
             <span className="font-mono text-sm text-secondary-text">{item.stockCode}</span>
@@ -363,6 +427,7 @@ export const DecisionSignalDetails: React.FC<DecisionSignalDetailsProps> = ({
         {actions ? <div className="flex flex-wrap gap-2">{actions}</div> : null}
       </div>
 
+      <SignalResearch item={item} language={language} />
       <div className="grid gap-3 sm:grid-cols-2">
         <DetailRow label={t('decisionSignals.score')} value={formatNumber(item.score)} />
         <DetailRow label={t('decisionSignals.confidence')} value={formatConfidence(item.confidence)} />
