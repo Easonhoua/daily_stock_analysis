@@ -327,8 +327,10 @@ class _AllModelsFailedError(Exception):
         last_model: Optional[str] = None,
         last_provider: Optional[str] = None,
         last_usage: Optional[Dict[str, Any]] = None,
+        empty_response: bool = False,
     ):
         super().__init__(message)
+        self.empty_response = empty_response
         self.last_response_text = last_response_text
         self.last_model = last_model
         self.last_provider = last_provider
@@ -3686,6 +3688,7 @@ Output strictly in the following JSON format. This is a complete Decision Dashbo
         last_provider: Optional[str] = None
         last_usage: Dict[str, Any] = {}
         effective_system_prompt = system_prompt or self.TEXT_SYSTEM_PROMPT
+        empty_response = False
         router_model_names = set(get_configured_llm_models(config.llm_model_list))
         for model in models_to_try:
             last_model = model
@@ -3891,6 +3894,7 @@ Output strictly in the following JSON format. This is a complete Decision Dashbo
                     if response_validator is not None:
                         response_validator(content)
                     return (content, actual_model, usage)
+                empty_response = True
                 raise ValueError("LLM returned empty response")
 
             except Exception as e:
@@ -3915,6 +3919,7 @@ Output strictly in the following JSON format. This is a complete Decision Dashbo
             last_model=last_model,
             last_provider=last_provider,
             last_usage=last_usage,
+            empty_response=empty_response,
         )
 
     def generate_text(
@@ -4225,6 +4230,8 @@ Output strictly in the following JSON format. This is a complete Decision Dashbo
             current_prompt = prompt
             retry_count = 0
             max_retries = config.report_integrity_retry if config.report_integrity_enabled else 0
+            regenerate = False
+            valid_baseline = None
 
             while True:
                 start_time = time.time()
@@ -4233,12 +4240,23 @@ Output strictly in the following JSON format. This is a complete Decision Dashbo
                         current_prompt,
                         generation_config,
                         system_prompt=system_prompt,
-                        stream=True,
+                        stream=not regenerate,
                         stream_progress_callback=stream_progress_callback,
                         response_validator=self._validate_json_response,
                         audit_context=legacy_audit_context,
                     )
                 except _AllModelsFailedError as exc:
+                    if valid_baseline is not None:
+                        result, model_used, llm_usage, missing_fields = valid_baseline
+                        self._apply_placeholder_fill(result, missing_fields)
+                        logger.warning("[LLM完整性] %s 补全失败，保留上轮通过 JSON 校验的报告", code)
+                        break
+                    if exc.empty_response and exc.last_response_text is None and retry_count < max_retries:
+                        retry_count += 1
+                        regenerate = True
+                        current_prompt = self._compact_report_retry(prompt, report_language)
+                        _emit_progress(94, f"{name}：模型返回空内容，正在重新生成报告")
+                        continue
                     if exc.last_response_text is not None:
                         logger.warning(
                             "[LLM JSON] %s(%s): all models returned invalid JSON, using text fallback",
@@ -4287,15 +4305,24 @@ Output strictly in the following JSON format. This is a complete Decision Dashbo
                     result,
                     require_phase_decision=require_phase_decision,
                 )
-                if pass_integrity:
+                if pass_integrity and result.success:
                     break
                 if retry_count < max_retries:
-                    current_prompt = self._build_integrity_retry_prompt(
-                        prompt,
-                        response_text,
-                        missing_fields,
-                        report_language=report_language,
-                    )
+                    regenerate = not result.success
+                    if regenerate:
+                        # Partial JSON is not a safe baseline for field completion.
+                        current_prompt = self._compact_report_retry(prompt, report_language)
+                        limit = generation_config["max_output_tokens"]
+                        used = llm_usage.get("completion_tokens")
+                        if isinstance(used, (int, float)) and used >= limit and limit == 8192:
+                            generation_config = {**generation_config, "max_output_tokens": 16384}
+                        logger.warning("[LLM JSON] %s 重新生成，输出用量=%s，重试上限=%s",
+                                       code, used, generation_config["max_output_tokens"])
+                    else:
+                        valid_baseline = (result, model_used, llm_usage, missing_fields)
+                        current_prompt = self._build_integrity_retry_prompt(
+                            prompt, response_text, missing_fields, report_language=report_language,
+                        )
                     retry_count += 1
                     logger.info(
                         "[LLM完整性] 必填字段缺失 %s，第 %d 次补全重试",
@@ -5307,6 +5334,19 @@ Output the complete Decision Dashboard in JSON format."""
             elif f == "dashboard.phase_decision.data_limitations":
                 lines.append("- dashboard.phase_decision.data_limitations: 阶段/数据质量限制数组")
         return "\n".join(lines)
+
+    @staticmethod
+    def _compact_report_retry(prompt: str, language: str) -> str:
+        instruction = _localized_text(
+            language,
+            zh="请从原始数据重新生成报告。只输出一个完整 JSON 对象，不加前言、代码围栏或结语。"
+               "保留要求的字段和风险限制，精简每项说明，避免重复行情和长篇引用，确保所有数组、字符串和对象闭合。",
+            en="Regenerate from the source data. Return one complete JSON object without prose or fences. "
+               "Keep required fields and risk constraints. Use short values and avoid repeated evidence.",
+            ko="원본 데이터로 다시 작성하세요. 설명이나 코드 블록 없이 완전한 JSON 객체 하나만 출력하세요. "
+               "필수 항목과 위험 조건을 유지하고 각 값을 간결하게 작성하세요.",
+        )
+        return f"{prompt}\n\n{instruction}"
 
     def _build_integrity_retry_prompt(
         self,

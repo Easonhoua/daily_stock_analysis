@@ -3078,6 +3078,40 @@ class TestAnalyzerGenerateText:
 
         assert exc_info.value.last_response_text == "这不是 JSON 格式的响应"
 
+    def test_report_retry_drops_partial_json_and_preserves_valid_baseline(self):
+        from src.analyzer import AnalysisResult, _AllModelsFailedError
+
+        analyzer = self._make_analyzer()
+        analyzer._config_override = SimpleNamespace(
+            gemini_request_delay=0, report_language="zh", litellm_model="provider/test",
+            llm_temperature=0.2, report_integrity_enabled=True, report_integrity_retry=1,
+        )
+        partial = _AllModelsFailedError(
+            "invalid", last_response_text='{"stock_name":"truncated',
+            last_usage={"completion_tokens": 8192},
+        )
+        valid = ('{"stock_name":"test"}', "model-a", {})
+        for first, second in [(partial, valid), (_AllModelsFailedError("empty", empty_response=True), valid),
+                              (valid, partial)]:
+            good = AnalysisResult(code="600519", name="test", sentiment_score=80,
+                                  trend_prediction="看多", operation_advice="持有", analysis_summary="valid")
+            original = analyzer._parse_response
+            with patch.object(analyzer, "is_available", return_value=True), \
+                 patch.object(analyzer, "_format_prompt", return_value="original input"), \
+                 patch.object(analyzer, "_call_litellm", side_effect=[first, second]) as call, \
+                 patch.object(analyzer, "_parse_response", side_effect=lambda text, *args:
+                              good if text == valid[0] else original(text, *args)), \
+                 patch.object(analyzer, "_check_content_integrity", return_value=(False, ["key_points"])), \
+                 patch("src.analyzer.persist_llm_usage"):
+                result = analyzer.analyze({"code": "600519", "stock_name": "test"})
+            assert result.success and result.raw_response == valid[0]
+            assert call.call_count == 2
+            retry = call.call_args_list[1]
+            if first is not valid:
+                assert retry.kwargs["stream"] is False
+                assert "original input" in retry.args[0] and "truncated" not in retry.args[0]
+                assert retry.args[1]["max_output_tokens"] == (16384 if first is partial else 8192)
+
     def test_analyze_all_models_invalid_json_goes_through_post_processing(self):
         """When all models return non-JSON, analyze() must still run integrity
         checks, placeholder fill, and persist_llm_usage — no early return.
